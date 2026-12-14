@@ -1,0 +1,32 @@
+:root { --bg:#0f172a; --card:#1e293b; --text:#e2e8f0; --muted:#94a3b8; }
+* { box-sizing: border-box; }
+body { margin:0; font-family: system-ui, sans-serif; background:var(--bg); color:var(--text); }
+header { display:flex; justify-content:space-between; align-items:center; padding:1rem 1.5rem; flex-wrap:wrap; gap:.5rem; }
+h1 { margin:0; font-size:1.4rem; }
+button { background:#334155; color:var(--text); border:0; padding:.5rem .9rem; border-radius:6px; cursor:pointer; }
+button:hover { background:#475569; }
+main { padding:0 1.5rem 2rem; }
+.status { color:var(--muted); }
+.grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(240px,1fr)); gap:1rem; align-items:start; }
+.card { background:var(--card); border-left:6px solid var(--accent, #4f46e5); border-radius:10px; padding:1rem; position:relative; }
+.card.s { padding:.6rem 1rem; } .card.s .big { font-size:1.4rem; }
+.card.l { grid-column:span 2; } .card.l .big { font-size:3.2rem; }
+.card .name { font-weight:600; }
+.card .when { color:var(--muted); font-size:.8rem; margin-top:.2rem; }
+.big { font-size:2.2rem; font-weight:700; margin:.5rem 0 .1rem; font-variant-numeric:tabular-nums; color:var(--accent, #4f46e5); filter:brightness(1.4); }
+.dir { color:var(--muted); font-size:.85rem; }
+.card .edit { position:absolute; top:.5rem; right:.5rem; padding:.2rem .5rem; background:transparent; opacity:.5; }
+.card .edit:hover { opacity:1; }
+.card.past .dir::before { content:"since"; } .card.future .dir::before { content:"until"; }
+dialog { background:var(--card); color:var(--text); border:1px solid #475569; border-radius:10px; width:min(480px,92vw); }
+dialog::backdrop { background:rgba(0,0,0,.6); }
+label { display:block; margin:.7rem 0; }
+label.row { display:flex; gap:.5rem; align-items:center; }
+input:not([type=checkbox]), select { width:100%; padding:.4rem; margin-top:.2rem; background:#0f172a; color:var(--text); border:1px solid #475569; border-radius:4px; }
+input[type=color] { height:2.2rem; padding:0; }
+fieldset { border:1px solid #475569; border-radius:6px; }
+fieldset .cal { display:flex; justify-content:space-between; align-items:center; gap:.5rem; margin:.3rem 0; }
+fieldset .cal select { width:auto; }
+menu { display:flex; justify-content:flex-end; gap:.5rem; padding:0; }
+small { color:var(--muted); display:block; }
+code { background:#0f172a; padding:0 .25rem; border-radius:3px; }

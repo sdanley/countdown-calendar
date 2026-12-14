@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Countdown Calendar</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>⏳ Countdown Calendar</h1>
+  <div class="actions">
+    <button id="refresh" hidden>Refresh</button>
+    <button id="settingsBtn">Settings</button>
+    <button id="signin">Sign in with Google</button>
+    <button id="signout" hidden>Sign out</button>
+  </div>
+</header>
+
+<main>
+  <p id="status" class="status"></p>
+  <section id="grid" class="grid"></section>
+</main>
+
+<dialog id="settings">
+  <form method="dialog" id="settingsForm">
+    <h2>Settings</h2>
+    <label>Google OAuth client ID
+      <input id="clientId" placeholder="xxxx.apps.googleusercontent.com">
+    </label>
+    <label>Tag that marks an event for display
+      <input id="tag" placeholder="countdown">
+    </label>
+    <small>An event is tagged if the tag appears as <code>#tag</code> in its title or description, or if you tick "Tracked" on its card editor.</small>
+    <fieldset>
+      <legend>Calendars</legend>
+      <div id="calList"><em>Sign in to load calendars.</em></div>
+      <small><b>Show all</b>: every event in that calendar. <b>Tag only</b>: only tagged events from that calendar.</small>
+    </fieldset>
+    <label>Hide events older than (days, blank = never)
+      <input id="maxPast" type="number" min="0">
+    </label>
+    <label>Show events up to (days ahead)
+      <input id="maxFuture" type="number" min="1" value="730">
+    </label>
+    <menu>
+      <button value="cancel">Cancel</button>
+      <button value="save" id="saveSettings">Save</button>
+    </menu>
+  </form>
+</dialog>
+
+<dialog id="editor">
+  <form method="dialog" id="editorForm">
+    <h2 id="edTitle">Event</h2>
+    <label>Display name <input id="edName"></label>
+    <label>Emoji <input id="edEmoji" maxlength="4"></label>
+    <label>Color <input id="edColor" type="color" value="#4f46e5"></label>
+    <label>Format
+      <select id="edFormat">
+        <option value="auto">Auto (days for all-day, d/h/m for timed)</option>
+        <option value="days">Days only</option>
+        <option value="dhm">Days / hours / minutes</option>
+        <option value="dhms">Days / hours / minutes / seconds</option>
+      </select>
+    </label>
+    <label>Size
+      <select id="edSize"><option value="s">Small</option><option value="m">Medium</option><option value="l">Large</option></select>
+    </label>
+    <label class="row"><input id="edTracked" type="checkbox"> Tracked (adds the tag to this event)</label>
+    <label class="row"><input id="edHidden" type="checkbox"> Hide this event</label>
+    <menu>
+      <button value="cancel">Cancel</button>
+      <button value="reset" id="edReset" type="button">Reset</button>
+      <button value="save" id="edSave">Save</button>
+    </menu>
+  </form>
+</dialog>
+
+<script src="app.js"></script>
+<script src="https://accounts.google.com/gsi/client" async defer onload="window.gisReady && window.gisReady()"></script>
+</body>
+</html>
