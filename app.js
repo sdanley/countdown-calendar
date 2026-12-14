@@ -139,6 +139,7 @@ function format(item, now) {
   const ms = startMs(item.ev);
   const fmt = item.style.format || 'auto';
   const allDay = isAllDay(item.ev);
+  if (!allDay && ms <= now) return { text: 'Started', past: true, today: true };
   if ((allDay && fmt === 'auto') || fmt === 'days') {
     const d = allDay ? dayDiff(ms) : Math.trunc((ms - now) / 864e5);
     const n = Math.abs(d);
@@ -157,9 +158,17 @@ function format(item, now) {
 function setStatus(t) { $('status').textContent = t; }
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// Timed events have no count-up: they disappear once their day has ended.
+function expired(item) {
+  if (isAllDay(item.ev)) return false;
+  const ms = startMs(item.ev);
+  const endOfDay = new Date(ms); endOfDay.setHours(24, 0, 0, 0);
+  return Date.now() >= endOfDay.getTime();
+}
+
 function visible() {
   return events
-    .filter((i) => !i.style.hidden)
+    .filter((i) => !i.style.hidden && !expired(i))
     .sort((a, b) => {
       const na = startMs(a.ev) >= Date.now(), nb = startMs(b.ev) >= Date.now();
       if (na !== nb) return na ? -1 : 1;
@@ -183,12 +192,15 @@ function render() {
     </article>`;
   }).join('');
   grid.onclick = (e) => { const b = e.target.closest('.edit'); if (b) openEditor(visible()[+b.dataset.i]); };
+  renderedCount = list.length;
   tick();
 }
 
+let renderedCount = 0;
 function tick() {
   const now = Date.now();
   const list = visible();
+  if (list.length !== renderedCount) { render(); return; }
   document.querySelectorAll('.card').forEach((el) => {
     const item = list[+el.dataset.i]; if (!item) return;
     const f = format(item, now);
