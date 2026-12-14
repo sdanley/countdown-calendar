@@ -233,9 +233,14 @@ async function patchEvent(item, style, tracked) {
   const id = item.ev.recurringEventId || item.ev.id;
   const priv = { cdStyle: JSON.stringify(style) };
   if (tracked !== undefined) priv.cdTracked = tracked ? '1' : null;
-  await api(`/calendars/${encodeURIComponent(item.calId)}/events/${encodeURIComponent(id)}`, {
+  const res = await api(`/calendars/${encodeURIComponent(item.calId)}/events/${encodeURIComponent(id)}`, {
     method: 'PATCH', body: JSON.stringify({ extendedProperties: { private: priv } }),
   });
+  // Apply locally so the change shows immediately, without waiting on a re-fetch that may return stale data.
+  const saved = parseStyle(res.extendedProperties && res.extendedProperties.private && res.extendedProperties.private.cdStyle);
+  for (const it of events) {
+    if (it.calId === item.calId && (it.ev.id === id || it.ev.recurringEventId === id)) it.style = saved;
+  }
 }
 
 $('edSave').onclick = async (e) => {
@@ -246,11 +251,11 @@ $('edSave').onclick = async (e) => {
   };
   try {
     await patchEvent(editing, style, $('edTracked').checked);
-    $('editor').close(); load();
+    $('editor').close(); render();
   } catch (err) { setStatus(err.message); $('editor').close(); }
 };
 $('edReset').onclick = async () => {
-  try { await patchEvent(editing, {}, undefined); $('editor').close(); load(); }
+  try { await patchEvent(editing, {}, undefined); $('editor').close(); render(); }
   catch (err) { setStatus(err.message); $('editor').close(); }
 };
 document.querySelector('#editorForm [value=cancel]').onclick = () => $('editor').close();
