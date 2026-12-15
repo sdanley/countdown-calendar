@@ -58,7 +58,7 @@ async function api(path, opts = {}) {
     ...opts,
     headers: { Authorization: 'Bearer ' + token.value, 'Content-Type': 'application/json' },
   });
-  if (!r.ok) throw new Error(`Google API ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  if (!r.ok) throw new Error(`Google API ${r.status} on ${opts.method || 'GET'} ${path.split('?')[0].replace(/\/calendars\/[^/]+/, '/calendars/…')}: ${(await r.text()).replace(/\s+/g, ' ').slice(0, 200)}`);
   return r.json();
 }
 
@@ -246,7 +246,7 @@ async function patchEvent(item, style, tracked) {
   // Recurring instances: store on the series so all instances share the style.
   const id = item.ev.recurringEventId || item.ev.id;
   const priv = { cdStyle: JSON.stringify(style) };
-  if (tracked !== undefined) priv.cdTracked = tracked ? '1' : null;
+  if (tracked !== undefined) priv.cdTracked = tracked ? '1' : '0';
   const res = await api(`/calendars/${encodeURIComponent(item.calId)}/events/${encodeURIComponent(id)}`, {
     method: 'PATCH', body: JSON.stringify({ extendedProperties: { private: priv } }),
   });
