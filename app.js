@@ -98,11 +98,25 @@ async function load() {
           const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
           const tagged = priv.cdTracked === '1' || re.test(ev.summary || '') || re.test(ev.description || '');
           if (mode === 'tag' && !tagged) continue;
-          out.push({ ev, calId: cal.id, calName: cal.summary, style: parseStyle(priv.cdStyle) });
+          out.push({ ev, calId: cal.id, calName: cal.summary, priv, style: parseStyle(priv.cdStyle) });
         }
         pageToken = data.nextPageToken || '';
       } while (pageToken);
     }));
+    // Styles are saved on the recurring master; instances don't carry them.
+    const keys = [...new Set(out.filter((i) => i.ev.recurringEventId).map((i) => i.calId + '|' + i.ev.recurringEventId))];
+    const masters = new Map();
+    await Promise.all(keys.map(async (key) => {
+      const [calId, id] = key.split('|');
+      try {
+        const m = await api(`/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(id)}`);
+        masters.set(key, (m.extendedProperties && m.extendedProperties.private) || {});
+      } catch { masters.set(key, {}); }
+    }));
+    for (const i of out) {
+      const mp = i.ev.recurringEventId && masters.get(i.calId + '|' + i.ev.recurringEventId);
+      if (mp) { i.priv = { ...i.priv, ...mp }; i.style = parseStyle(i.priv.cdStyle); }
+    }
     events = collapseRecurring(out);
     setStatus('');
     render();
@@ -223,7 +237,7 @@ function openEditor(item) {
   $('edFormat').value = st.format || 'auto';
   $('edSize').value = st.size || 'm';
   $('edHidden').checked = !!st.hidden;
-  const priv = (item.ev.extendedProperties && item.ev.extendedProperties.private) || {};
+  const priv = item.priv || {};
   $('edTracked').checked = priv.cdTracked === '1' || tagRegex().test(item.ev.summary || '') || tagRegex().test(item.ev.description || '');
   $('editor').showModal();
 }
@@ -239,7 +253,10 @@ async function patchEvent(item, style, tracked) {
   // Apply locally so the change shows immediately, without waiting on a re-fetch that may return stale data.
   const saved = parseStyle(res.extendedProperties && res.extendedProperties.private && res.extendedProperties.private.cdStyle);
   for (const it of events) {
-    if (it.calId === item.calId && (it.ev.id === id || it.ev.recurringEventId === id)) it.style = saved;
+    if (it.calId === item.calId && (it.ev.id === id || it.ev.recurringEventId === id)) {
+      it.style = saved;
+      it.priv = { ...it.priv, cdStyle: JSON.stringify(saved) };
+    }
   }
 }
 
