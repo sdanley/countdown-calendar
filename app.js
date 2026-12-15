@@ -10,6 +10,7 @@ let token = null; // { value, expires }
 let tokenClient = null;
 let calendars = [];
 let events = [];
+const stillPending = [];
 
 const saveSettings = () => localStorage.setItem('cd.settings', JSON.stringify(settings));
 
@@ -123,6 +124,12 @@ async function load() {
         i.master = { summary: mp.summary, description: mp.description, location: mp.location, start: mp.start };
       }
     }
+    // Locally created events stay until the server list includes them.
+    for (const p of pendingAdds.splice(0)) {
+      if (out.some((i) => i.ev.id === p.ev.id || i.ev.recurringEventId === p.ev.id)) continue;
+      out.push(p); stillPending.push(p);
+    }
+    pendingAdds.push(...stillPending.splice(0));
     events = collapseRecurring(out);
     setStatus('');
     render();
@@ -204,7 +211,8 @@ function format(item, now) {
       const win = item.style.window !== undefined && item.style.window !== '' ? +item.style.window : (settings.sinceWindow ?? 14);
       const showSince = sinceLast <= win; // recent enough to lead with "since last"
       const ago = (n) => (n === 0 ? 'today' : plural(n, 'day') + ' ago');
-      const lines = [];
+      const years = new Date(lastMs).getFullYear() - o.y; // completed years as of the last occurrence
+      const lines = [`🎂 ${plural(years, 'year')} · ${years + 1} on ${fmtDate(nextMs)}`];
       if (!showSince) lines.push(sinceLast >= 0 && lastMs !== firstMs ? `Last: ${fmtDate(lastMs)} · ${ago(sinceLast)}` : null);
       else lines.push(until === 0 ? '🎉 Today!' : `Next: ${fmtDate(nextMs)} · in ${plural(until, 'day')}`);
       if (lastMs !== firstMs || !showSince) lines.push(`First: ${fmtDate(firstMs)} · ${ago(sinceFirst)}`);
@@ -341,6 +349,7 @@ setInterval(tick, 1000);
 
 // ---------- event editor ----------
 let editing = null; // null while adding a new event
+const pendingAdds = [];
 const pad = (n) => String(n).padStart(2, '0');
 const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const writable = () => calendars.filter((c) => c.accessRole === 'owner' || c.accessRole === 'writer');
@@ -372,6 +381,7 @@ function openEditor(item) {
   $('edLook').value = st.scene === false ? 'none' : (st.look || 'auto');
   $('edSceneSeed').value = st.sceneSeed || '';
   $('edWindow').value = st.window === undefined ? '' : st.window;
+  $('edError').textContent = '';
   $('edReset').hidden = adding;
   if (adding) $('edTracked').checked = true;
   else {
@@ -383,16 +393,18 @@ function openEditor(item) {
 $('addBtn').onclick = () => openEditor(null);
 
 // start/end body for all-day (blank time) or timed events
-function whenBody(date, time, durationMs) {
+// clear=true adds nulls so a PATCH can switch between all-day and timed; POST must omit them.
+function whenBody(date, time, durationMs, clear = false) {
+  const nul = clear ? null : undefined;
   if (!time) {
     const { y, m, d } = parseDate(date);
-    return { start: { date, dateTime: null, timeZone: null }, end: { date: ymd(new Date(y, m - 1, d + 1)), dateTime: null, timeZone: null } };
+    return { start: { date, dateTime: nul, timeZone: nul }, end: { date: ymd(new Date(y, m - 1, d + 1)), dateTime: nul, timeZone: nul } };
   }
   const start = new Date(`${date}T${time}`);
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return {
-    start: { dateTime: start.toISOString(), timeZone: tz, date: null },
-    end: { dateTime: new Date(start.getTime() + (durationMs || 36e5)).toISOString(), timeZone: tz, date: null },
+    start: { dateTime: start.toISOString(), timeZone: tz, date: nul },
+    end: { dateTime: new Date(start.getTime() + (durationMs || 36e5)).toISOString(), timeZone: tz, date: nul },
   };
 }
 
@@ -405,9 +417,12 @@ async function saveEvent(style, tracked) {
     const calId = $('edCal').value;
     const body = { summary, ...whenBody(date, time), extendedProperties: { private: priv } };
     if ($('edYearly').checked) body.recurrence = ['RRULE:FREQ=YEARLY'];
-    await api(`/calendars/${encodeURIComponent(calId)}/events`, { method: 'POST', body: JSON.stringify(body) });
+    const created = await api(`/calendars/${encodeURIComponent(calId)}/events`, { method: 'POST', body: JSON.stringify(body) });
     // Make sure the new event is visible under the calendar's display mode.
     if (!settings.calendars[calId] || settings.calendars[calId] === 'off') { settings.calendars[calId] = 'tag'; saveSettings(); }
+    // Keep it on screen even if the next list call lags behind the insert.
+    const cal = calendars.find((c) => c.id === calId);
+    pendingAdds.push({ ev: created, calId, calName: cal ? cal.summary : '', priv, style, recurrence: created.recurrence, originDate: created.recurrence && created.start.date });
     return;
   }
   const ev = editing.ev;
@@ -419,7 +434,7 @@ async function saveEvent(style, tracked) {
   const curTime = d0 ? `${pad(d0.getHours())}:${pad(d0.getMinutes())}` : '';
   if (isAllDay(ev) ? (date !== curDate || time) : (date !== ymd(d0) || time !== curTime)) {
     const dur = isAllDay(ev) ? 0 : new Date(ev.end.dateTime) - d0;
-    Object.assign(body, whenBody(date, time, dur));
+    Object.assign(body, whenBody(date, time, dur, true));
   }
   await api(`/calendars/${encodeURIComponent(editing.calId)}/events/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
 }
@@ -439,7 +454,7 @@ $('edSave').onclick = async (e) => {
   try {
     await saveEvent(style, $('edTracked').checked);
     $('editor').close(); load();
-  } catch (err) { setStatus(err.message); $('editor').close(); }
+  } catch (err) { $('edError').textContent = err.message; }
 };
 $('edReset').onclick = async () => {
   try {
@@ -454,12 +469,12 @@ document.querySelector('#editorForm [value=cancel]').onclick = () => $('editor')
 
 // ---------- US holidays ----------
 const HOLIDAYS = [
-  { n: "New Year's Day", e: '🎆', m: 1, d: 1, keys: ['newyearsday', 'newyear'] },
+  { n: "New Year's Day", e: '🎆', m: 1, d: 1, keys: ['newyearsday'] },
   { n: 'Martin Luther King Jr. Day', e: '✊', m: 1, nth: 3, dow: 1, keys: ['martinlutherking', 'mlkday'] },
   { n: "Valentine's Day", e: '💘', m: 2, d: 14, keys: ['valentine'] },
   { n: "Presidents' Day", e: '🇺🇸', m: 2, nth: 3, dow: 1, keys: ['presidentsday', 'washingtonsbirthday'] },
   { n: "St. Patrick's Day", e: '☘️', m: 3, d: 17, keys: ['stpatrick', 'saintpatrick'] },
-  { n: 'Easter', e: '🐣', easter: true, keys: ['easter'] },
+  { n: 'Easter', e: '🐣', easter: true, keys: ['easter', 'eastersunday'] },
   { n: "Mother's Day", e: '💐', m: 5, nth: 2, dow: 0, keys: ['mothersday'] },
   { n: 'Memorial Day', e: '🎖️', m: 5, nth: -1, dow: 1, keys: ['memorialday'] },
   { n: "Father's Day", e: '👔', m: 6, nth: 3, dow: 0, keys: ['fathersday'] },
@@ -501,7 +516,9 @@ function nextHolidayDate(h) {
   if (d < t) d = holidayDate(h, t.getFullYear() + 1);
   return d;
 }
-const holidayPresent = (h, titles) => titles.some((t) => h.keys.some((k) => t === k || (k.length >= 8 && t.includes(k))));
+// Short or ambiguous keys must match the whole title ("christmas" must not match "Christmas Eve").
+const EXACT_ONLY = new Set(['easter', 'christmas']);
+const holidayPresent = (h, titles) => titles.some((t) => h.keys.some((k) => t === k || (!EXACT_ONLY.has(k) && k.length >= 8 && t.includes(k))));
 
 async function holidayTitles(calId) {
   const titles = events.map((i) => norm(i.ev.summary || ''));

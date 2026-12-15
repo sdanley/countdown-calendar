@@ -42,3 +42,4 @@ code { background:#0f172a; padding:0 .25rem; border-radius:3px; }
 .card > .big { text-shadow:none; }
 .card > .edit { z-index:10; }
 .next { white-space:pre-line; }
+.error { color:#fca5a5; margin:.4rem 0; }
