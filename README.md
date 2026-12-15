@@ -22,6 +22,7 @@ The client ID is not a secret and is stored only in your browser's localStorage.
 - **Size:** header **Auto / S / M / L** sets all cards; in Auto each card has a small ⤡ handle (bottom-right) that cycles S → M → L.
 - **Search:** the header box filters by title, name, description, location and calendar.
 - **Anniversaries:** birthday/yearly all-day events show next, last and first occurrence, leading with "since" for a configurable number of days.
+- **Milestones:** in an anniversary's editor, set *Milestone ages* (e.g. `65, 67`) to add countdown cards for those future birthdays (e.g. retirement). They follow the parent event: editing, hiding or resizing one changes the original.
 - **Holidays:** the 🎉 picker adds US holidays you're missing.
 - **Calendar modes (Settings):** *Off* (not shown), *Label only*, *Show all*, *Hide* (not shown and not offered in the editor). Read-only calendars (e.g. Birthdays) keep looks in this browser only.
 - **Export / Import:** Settings → Backup saves settings as JSON; tick *Include card data* to also include each event's look/display choices (re-applied to matching events on import; sign in first).

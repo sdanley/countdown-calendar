@@ -274,8 +274,33 @@ function matchesSearch(i) {
 }
 $('search').oninput = (e) => { searchText = e.target.value.trim().toLowerCase(); render(); };
 
+// "Milestone ages" on an anniversary (e.g. 65, 67) add upcoming countdown cards for those birthdays.
+function withMilestones(list) {
+  const out = [];
+  for (const it of list) {
+    out.push(it);
+    const ages = String(it.style.milestones || '').split(/[\s,]+/).map(Number).filter((n) => n > 0);
+    if (!ages.length || !isAnniv(it) || !hasRealYear(originOf(it))) continue;
+    const o = parseDate(originOf(it));
+    for (const age of ages) {
+      const y = o.y + age;
+      const d = o.m === 2 && o.d === 29 && !((y % 4 === 0 && y % 100 !== 0) || y % 400 === 0) ? 28 : o.d;
+      const date = `${y}-${pad(o.m)}-${pad(d)}`;
+      if (startMs({ start: { date } }) < new Date().setHours(0, 0, 0, 0)) continue;
+      const base = it.style.name || it.ev.summary || '';
+      out.push({
+        ...it, parent: it, ev: { ...it.ev, id: `${it.ev.id}#m${age}`, start: { date }, end: { date }, eventType: 'default' },
+        style: { ...it.style, name: `${base} · age ${age}`, anniv: false, milestones: undefined },
+        recurrence: [], originDate: null, master: null,
+      });
+    }
+  }
+  return out;
+}
+const real = (i) => i.parent || i;
+
 function visible() {
-  return events
+  return withMilestones(events)
     .filter((i) => (settings.showHidden || !i.style.hidden) && !expired(i) && matchesSearch(i))
     .sort((a, b) => {
       const A = sortInfo(a), B = sortInfo(b);
@@ -303,6 +328,7 @@ function toast(text, undo) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 6000);
 }
 async function setHidden(item, hidden) {
+  item = real(item);
   const prev = !!item.style.hidden;
   const apply = async (h) => {
     item.style = { ...item.style, hidden: h };
@@ -317,6 +343,7 @@ $('showHidden').checked = !!settings.showHidden;
 $('showHidden').onchange = (e) => { settings.showHidden = e.target.checked; saveSettings(); render(); };
 
 async function cycleSize(item) {
+  item = real(item);
   const next = { s: 'm', m: 'l', l: 's' }[item.style.size || 'm'];
   item.style = { ...item.style, size: next };
   const priv = { ...(item.priv || {}), cdStyle: JSON.stringify(item.style), cdTracked: (item.priv || {}).cdTracked || '0' };
@@ -401,6 +428,7 @@ const pendingAdds = [];
 const writable = () => calendars.filter((c) => writableCal(c) && settings.calendars[c.id] !== 'hide');
 
 function openEditor(item) {
+  item = item && real(item);
   editing = item || null;
   const adding = !item;
   const ro = !adding && item.ro; // e.g. the Birthdays calendar: styles are kept in this browser only
@@ -433,6 +461,7 @@ function openEditor(item) {
   $('edAnniv').checked = adding ? false : effAnniv(item);
   $('edLook').value = st.scene === false ? 'none' : (st.look || 'auto');
   $('edSceneSeed').value = st.sceneSeed || '';
+  $('edMilestones').value = st.milestones || '';
   $('edWindow').value = st.window === undefined ? '' : st.window;
   $('edError').textContent = '';
   $('edReset').hidden = adding;
@@ -529,6 +558,7 @@ $('edSave').onclick = async (e) => {
   // Only pin the choice when it differs from the automatic default.
   const auto = editing ? autoAnniv(editing) : false;
   if ($('edLook').value !== 'auto') style.look = $('edLook').value;
+  if ($('edMilestones').value.trim()) style.milestones = $('edMilestones').value.trim();
   if ($('edWindow').value !== '') style.window = Math.max(0, +$('edWindow').value);
   if ($('edSceneSeed').value.trim()) style.sceneSeed = $('edSceneSeed').value.trim();
   if ($('edAnniv').checked !== auto) style.anniv = $('edAnniv').checked;
