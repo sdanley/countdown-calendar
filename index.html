@@ -34,14 +34,14 @@
     <label>Google OAuth client ID
       <input id="clientId" placeholder="xxxx.apps.googleusercontent.com">
     </label>
-    <label>Tag that marks an event for display
+    <label>Label that marks an event for display
       <input id="tag" placeholder="countdown">
     </label>
-    <small>An event is tagged if the tag appears as <code>#tag</code> in its title or description, or if you tick "Tracked" on its card editor.</small>
+    <small>An event is labeled if <code>#label</code> appears in its title or description, or if you tick "Tracked" on its card editor. Google Calendar has no native labels, so this is a text keyword.</small>
     <fieldset>
       <legend>Calendars</legend>
       <div id="calList"><em>Sign in to load calendars.</em></div>
-      <small><b>Show all</b>: every event in that calendar. <b>Tag only</b>: only tagged events. <b>Off</b>: not shown. <b>Hide</b>: not shown and not offered when adding or editing.</small>
+      <small><b>Show all</b>: every event in that calendar. <b>Label only</b>: only labeled events. <b>Off</b>: not shown. <b>Hide</b>: not shown and not offered when adding or editing.</small>
     </fieldset>
     <fieldset>
       <legend>Order &amp; anniversaries</legend>
@@ -98,7 +98,7 @@
     <label>Size
       <select id="edSize"><option value="s">Small</option><option value="m">Medium</option><option value="l">Large</option></select>
     </label>
-    <label class="row"><input id="edTracked" type="checkbox"> Tracked (adds the tag to this event)</label>
+    <label class="row"><input id="edTracked" type="checkbox"> Tracked (marks this event with the label)</label>
     <label>Anniversary "since" window in days (blank = default)<input id="edWindow" type="number" min="0"></label>
     <label class="row"><input id="edAnniv" type="checkbox"> Anniversary: show days since, plus days until the next one</label>
     <label>Card look

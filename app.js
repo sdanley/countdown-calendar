@@ -292,7 +292,7 @@ async function cycleSize(item) {
 function render() {
   const grid = $('grid');
   const list = visible();
-  if (!list.length && token) setStatus('No events found. Check Settings (calendars / tag).');
+  if (!list.length && token) setStatus('No events found. Check Settings (calendars / label).');
   else if (!token) setStatus(settings.clientId ? 'Sign in to see your countdowns.' : 'Open Settings and enter your Google OAuth client ID.');
   grid.innerHTML = list.map((item, idx) => {
     const st = item.style;
@@ -647,7 +647,7 @@ function openSettings() {
   if (calendars.length) {
     list.innerHTML = calendars.map((c) => `<div class="cal"><span>${esc(c.summary)}</span>
       <select data-id="${esc(c.id)}">${['off', 'tag', 'all', 'hide'].map((m) =>
-        `<option value="${m}" ${settings.calendars[c.id] === m ? 'selected' : ''}>${{ off: 'Off', tag: 'Tag only', all: 'Show all', hide: 'Hide (also from editor)' }[m]}</option>`).join('')}
+        `<option value="${m}" ${settings.calendars[c.id] === m ? 'selected' : ''}>${{ off: 'Off', tag: 'Label only', all: 'Show all', hide: 'Hide (also from editor)' }[m]}</option>`).join('')}
       </select></div>`).join('');
   }
   $('settings').showModal();

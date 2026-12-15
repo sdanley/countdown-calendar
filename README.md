@@ -4,7 +4,7 @@ Static web app that shows countdowns/count-ups for Google Calendar events. No ba
 
 - All-day events: days until / since.
 - Timed events: days / hours / minutes (optionally seconds).
-- Source: calendars set to **Show all** (e.g. a calendar named `Countdown`, auto-selected on first run) and/or **Tag only** calendars, where events containing `#countdown` (configurable) in the title/description, or ticked "Tracked", are shown.
+- Source: calendars set to **Show all** (e.g. a calendar named `Countdown`, auto-selected on first run) and/or **Label only** calendars, where events containing `#countdown` (the label is configurable) in the title/description, or ticked "Tracked", are shown.
 - Per-event display (name, emoji, color, format, size, hidden) is stored in the event's private `extendedProperties`, so it lives in your calendar.
 
 ## Setup
@@ -23,7 +23,7 @@ The client ID is not a secret and is stored only in your browser's localStorage.
 - **Search:** the header box filters by title, name, description, location and calendar.
 - **Anniversaries:** birthday/yearly all-day events show next, last and first occurrence, leading with "since" for a configurable number of days.
 - **Holidays:** the 🎉 picker adds US holidays you're missing.
-- **Calendar modes (Settings):** *Off* (not shown), *Tag only*, *Show all*, *Hide* (not shown and not offered in the editor). Read-only calendars (e.g. Birthdays) keep looks in this browser only.
+- **Calendar modes (Settings):** *Off* (not shown), *Label only*, *Show all*, *Hide* (not shown and not offered in the editor). Read-only calendars (e.g. Birthdays) keep looks in this browser only.
 - **Export / Import:** Settings → Backup saves settings as JSON; tick *Include card data* to also include each event's look/display choices (re-applied to matching events on import; sign in first).
 - Layout adapts to phones (single column, full-width search and dialogs).
 
