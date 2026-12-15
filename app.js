@@ -135,13 +135,14 @@ async function load() {
     if (!calendars.length) await loadCalendars();
     const now = Date.now();
     const pastDays = settings.maxPast === '' ? 3650 : +settings.maxPast;
-    const timeMax = new Date(now + (settings.maxFuture || 730) * 864e5).toISOString();
+    const futureDays = settings.maxFuture || 730;
     const re = tagRegex();
     const out = [];
     await Promise.all(calendars.map(async (cal) => {
       const mode = settings.calendars[cal.id] || 'off';
-      // Read-only calendars (holidays, subscriptions) list one event per year, so only look back a month.
+      // Read-only calendars (holidays, subscriptions) list one event per year, so only look back a month and ahead a year.
       const timeMin = new Date(now - (writableCal(cal) ? pastDays : Math.min(pastDays, 30)) * 864e5).toISOString();
+      const timeMax = new Date(now + (writableCal(cal) ? futureDays : Math.min(futureDays, 365)) * 864e5).toISOString();
       if (mode === 'off' || mode === 'hide') return;
       // Window of expanded instances, plus the unexpanded list for series masters and old one-off events.
       const [inst, base] = await Promise.all([
