@@ -134,12 +134,14 @@ async function load() {
     setStatus('Loading…');
     if (!calendars.length) await loadCalendars();
     const now = Date.now();
-    const timeMin = new Date(now - (settings.maxPast === '' ? 3650 : settings.maxPast) * 864e5).toISOString();
+    const pastDays = settings.maxPast === '' ? 3650 : +settings.maxPast;
     const timeMax = new Date(now + (settings.maxFuture || 730) * 864e5).toISOString();
     const re = tagRegex();
     const out = [];
     await Promise.all(calendars.map(async (cal) => {
       const mode = settings.calendars[cal.id] || 'off';
+      // Read-only calendars (holidays, subscriptions) list one event per year, so only look back a month.
+      const timeMin = new Date(now - (writableCal(cal) ? pastDays : Math.min(pastDays, 30)) * 864e5).toISOString();
       if (mode === 'off' || mode === 'hide') return;
       // Window of expanded instances, plus the unexpanded list for series masters and old one-off events.
       const [inst, base] = await Promise.all([
@@ -148,7 +150,7 @@ async function load() {
       ]);
       const masters = new Map(base.filter((e) => e.recurrence).map((e) => [e.id, e]));
       const windowStart = new Date(timeMin).getTime();
-      const old = settings.maxPast === '' ? base.filter((e) => !e.recurrence && !e.recurringEventId && e.start && startMs(e) < windowStart) : [];
+      const old = settings.maxPast === '' && writableCal(cal) ? base.filter((e) => !e.recurrence && !e.recurringEventId && e.start && startMs(e) < windowStart) : [];
       const have = new Set(inst.map((e) => e.id));
       for (const ev of [...inst, ...old.filter((e) => !have.has(e.id))]) {
         if (ev.status === 'cancelled') continue;
