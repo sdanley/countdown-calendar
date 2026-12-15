@@ -14,7 +14,7 @@ Static web app that shows countdowns/count-ups for Google Calendar events. No ba
 3. Create an **OAuth client ID** of type *Web application*. Add your Pages origin (e.g. `https://sdanley.github.io`) under *Authorized JavaScript origins* (and `http://localhost:8000` for local use).
 4. Open the app, go to **Settings**, paste the client ID, then sign in.
 
-The client ID is not a secret and is stored only in your browser's localStorage. Scopes requested: `calendar.events` and `calendar.calendarlist.readonly`.
+The client ID is not a secret and is stored only in your browser's localStorage. Scopes requested: `calendar.events` and `calendar.calendarlist.readonly`; plus `contacts.readonly` only if you enable *Include birthdays from Google Contacts* in Settings (also enable the **People API** in your Cloud project). Google's built-in Birthdays calendar isn't available through the Calendar API, so birthdays come from Contacts; they're read-only and their looks are stored in this browser.
 
 ## Using it
 

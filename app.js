@@ -1,6 +1,8 @@
 'use strict';
 
-const SCOPES = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.events';
+const BASE_SCOPES = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.events';
+const CONTACTS_SCOPE = 'https://www.googleapis.com/auth/contacts.readonly';
+const PEOPLE = 'https://people.googleapis.com/v1';
 const API = 'https://www.googleapis.com/calendar/v3';
 import {
   isAllDay, startMs, dayDiff, parseDate, originOf, autoAnniv, effAnniv, isAnniv, hasRealYear,
@@ -10,7 +12,7 @@ import { esc, markdown } from './markdown.js';
 const format = (item, now) => formatItem(item, now, settings.sinceWindow ?? 14);
 const $ = (id) => document.getElementById(id);
 
-const defaults = { clientId: '', tag: 'countdown', calendars: {}, maxPast: '', maxFuture: 730, local: {}, scenes: true, order: 'soonest', sinceWindow: 14, size: 'auto', showHidden: false };
+const defaults = { clientId: '', tag: 'countdown', calendars: {}, maxPast: '', maxFuture: 730, local: {}, scenes: true, order: 'soonest', sinceWindow: 14, size: 'auto', showHidden: false, contacts: false };
 let settings = { ...defaults, ...JSON.parse(localStorage.getItem('cd.settings') || '{}') };
 settings.local = settings.local || {};
 let token = null; // { value, expires }
@@ -27,7 +29,7 @@ function initAuth() {
   if (!window.google || !settings.clientId) return;
   tokenClient = google.accounts.oauth2.initTokenClient({
     client_id: settings.clientId,
-    scope: SCOPES,
+    scope: BASE_SCOPES + (settings.contacts ? ' ' + CONTACTS_SCOPE : ''),
     callback: (resp) => {
       if (resp.error) { setStatus('Sign-in failed: ' + resp.error); return; }
       token = { value: resp.access_token, expires: Date.now() + (resp.expires_in - 60) * 1000 };
@@ -60,9 +62,9 @@ $('signout').onclick = () => {
 };
 $('refresh').onclick = load;
 
-async function api(path, opts = {}) {
+async function api(path, opts = {}, base = API) {
   if (!token || token.expires < Date.now()) throw new Error('Session expired — sign in again.');
-  const r = await fetch(API + path, {
+  const r = await fetch(base + path, {
     ...opts,
     headers: { Authorization: 'Bearer ' + token.value, 'Content-Type': 'application/json' },
   });
@@ -72,6 +74,33 @@ async function api(path, opts = {}) {
 }
 
 // ---------- data ----------
+// Google's Birthdays calendar isn't exposed by the Calendar API, so read birthdays from Contacts instead.
+async function loadContactBirthdays() {
+  const out = [];
+  let pageToken = '';
+  do {
+    const q = new URLSearchParams({ personFields: 'names,birthdays', pageSize: '1000' });
+    if (pageToken) q.set('pageToken', pageToken);
+    const r = await api('/people/me/connections?' + q, {}, PEOPLE);
+    for (const p of r.connections || []) {
+      const b = (p.birthdays || []).find((x) => x.date && x.date.month && x.date.day);
+      if (!b) continue;
+      const { year, month, day } = b.date;
+      const date = `${year || 1604}-${pad(month)}-${pad(day)}`; // 1604 = Google's "no year" placeholder
+      const name = (p.names && p.names[0] && p.names[0].displayName) || '(unnamed)';
+      const id = p.resourceName;
+      const priv = settings.local['contacts|' + id] || {};
+      out.push({
+        ev: { id, summary: `${name}'s birthday`, eventType: 'birthday', start: { date }, end: { date } },
+        calId: 'contacts', calName: 'Contacts birthdays', priv, ro: true, masterId: id, style: parseStyle(priv.cdStyle),
+        recurrence: ['RRULE:FREQ=YEARLY'], originDate: date, master: null,
+      });
+    }
+    pageToken = r.nextPageToken || '';
+  } while (pageToken);
+  return out;
+}
+
 const writableCal = (c) => !!c && (c.accessRole === 'owner' || c.accessRole === 'writer');
 
 async function listAll(calId, params) {
@@ -137,6 +166,10 @@ async function load() {
         });
       }
     }));
+    if (settings.contacts) {
+      try { out.push(...await loadContactBirthdays()); }
+      catch (e) { setStatus('Contact birthdays unavailable: ' + e.message); }
+    }
     // Locally created events stay until the server list includes them.
     for (const p of pendingAdds.splice(0)) {
       if (out.some((i) => i.ev.id === p.ev.id || i.ev.recurringEventId === p.ev.id)) continue;
@@ -144,7 +177,7 @@ async function load() {
     }
     pendingAdds.push(...stillPending.splice(0));
     events = collapseRecurring(out);
-    setStatus('');
+    if (!/^Contact birthdays/.test($('status').textContent)) setStatus('');
     saveCache();
     render();
   } catch (e) { setStatus(events.length ? `Offline or error — showing saved data. (${e.message})` : e.message); }
@@ -640,6 +673,7 @@ function openSettings() {
   $('tag').value = settings.tag;
   $('maxPast').value = settings.maxPast;
   $('maxFuture').value = settings.maxFuture;
+  $('contacts').checked = !!settings.contacts;
   $('scenes').checked = settings.scenes !== false;
   $('order').value = settings.order || 'soonest';
   $('sinceWindow').value = settings.sinceWindow ?? 14;
@@ -662,11 +696,19 @@ $('saveSettings').onclick = (e) => {
   settings.maxPast = $('maxPast').value;
   settings.maxFuture = +$('maxFuture').value || 730;
   settings.scenes = $('scenes').checked;
+  const contactsChanged = $('contacts').checked !== !!settings.contacts;
+  settings.contacts = $('contacts').checked;
   settings.order = $('order').value;
   settings.sinceWindow = $('sinceWindow').value === '' ? 14 : Math.max(0, +$('sinceWindow').value);
   document.querySelectorAll('#calList select').forEach((s) => { settings.calendars[s.dataset.id] = s.value; });
   saveSettings();
   $('settings').close();
+  if (contactsChanged && settings.contacts && token) {
+    // New scope: ask for consent again.
+    tokenClient = null; token = null; sessionStorage.removeItem('cd.token'); localStorage.removeItem('cd.signedIn');
+    initAuth(); tokenClient.requestAccessToken({ prompt: 'consent' });
+    return;
+  }
   if (idChanged) { tokenClient = null; initAuth(); }
   if (token) load(); else render();
 };
