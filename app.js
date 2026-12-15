@@ -34,7 +34,7 @@ function initAuth() {
 }
 
 function onSignedIn() {
-  $('signin').hidden = true; $('signout').hidden = false; $('refresh').hidden = false;
+  $('signin').hidden = true; $('signout').hidden = false; $('refresh').hidden = false; $('addBtn').hidden = false;
   load();
 }
 
@@ -47,7 +47,7 @@ $('signout').onclick = () => {
   if (token) google.accounts.oauth2.revoke(token.value);
   token = null; events = [];
   sessionStorage.removeItem('cd.token'); localStorage.removeItem('cd.signedIn');
-  $('signin').hidden = false; $('signout').hidden = true; $('refresh').hidden = true;
+  $('signin').hidden = false; $('signout').hidden = true; $('refresh').hidden = true; $('addBtn').hidden = true;
   render();
 };
 $('refresh').onclick = load;
@@ -110,12 +110,16 @@ async function load() {
       const [calId, id] = key.split('|');
       try {
         const m = await api(`/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(id)}`);
-        masters.set(key, (m.extendedProperties && m.extendedProperties.private) || {});
-      } catch { masters.set(key, {}); }
+        masters.set(key, { priv: (m.extendedProperties && m.extendedProperties.private) || {}, start: m.start, recurrence: m.recurrence || [] });
+      } catch { masters.set(key, { priv: {} }); }
     }));
     for (const i of out) {
       const mp = i.ev.recurringEventId && masters.get(i.calId + '|' + i.ev.recurringEventId);
-      if (mp) { i.priv = { ...i.priv, ...mp }; i.style = parseStyle(i.priv.cdStyle); }
+      if (mp) {
+        i.priv = { ...i.priv, ...mp.priv }; i.style = parseStyle(i.priv.cdStyle);
+        i.originDate = mp.start && mp.start.date;
+        i.recurrence = mp.recurrence;
+      }
     }
     events = collapseRecurring(out);
     setStatus('');
@@ -149,7 +153,45 @@ function dayDiff(ms) { // calendar-day difference between local today and event 
   return Math.round((ms - a.getTime()) / 864e5);
 }
 
+const parseDate = (s) => { const [y, m, d] = s.split('-').map(Number); return { y, m, d }; };
+const originOf = (item) => item.originDate || item.ev.start.date || null;
+// Anniversary mode defaults on for birthday-like events unless the user chose explicitly.
+const ANNIV_TITLE = /birthday|b-?day|anniversary/i;
+function autoAnniv(item) {
+  if (!originOf(item) || !item.ev.start.date) return false;
+  return item.ev.eventType === 'birthday' || ANNIV_TITLE.test(item.ev.summary || '')
+    || (item.recurrence || []).some((r) => /FREQ=YEARLY/i.test(r));
+}
+const effAnniv = (item) => (item.style.anniv === undefined ? autoAnniv(item) : !!item.style.anniv);
+const isAnniv = (item) => !!(originOf(item) && effAnniv(item));
+// Contacts/Google birthdays without a birth year use a placeholder year (e.g. 1604).
+const hasRealYear = (origin) => parseDate(origin).y > 1900;
+const isLeap = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+function nextAnniv(origin) {
+  const { m, d } = parseDate(origin);
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  // Feb 29 falls on Feb 28 in non-leap years.
+  const at = (y) => new Date(y, m - 1, m === 2 && d === 29 && !isLeap(y) ? 28 : d);
+  let n = at(t.getFullYear());
+  if (n < t) n = at(t.getFullYear() + 1);
+  return n.getTime();
+}
+const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
+
 function format(item, now) {
+  if (isAnniv(item)) {
+    const o = parseDate(originOf(item));
+    if (!hasRealYear(originOf(item))) {
+      const until = dayDiff(nextAnniv(originOf(item)));
+      return { text: until === 0 ? 'Today' : plural(until, 'day'), past: false, today: until === 0 };
+    }
+    const since = -dayDiff(new Date(o.y, o.m - 1, o.d).getTime());
+    if (since >= 0) {
+      const until = dayDiff(nextAnniv(originOf(item)));
+      return { text: since === 0 ? 'Today' : plural(since, 'day'), past: true, today: since === 0,
+        sub: until === 0 ? '🎉 Today!' : 'Next in ' + plural(until, 'day') };
+    }
+  }
   const ms = startMs(item.ev);
   const fmt = item.style.format || 'auto';
   const allDay = isAllDay(item.ev);
@@ -180,13 +222,17 @@ function expired(item) {
   return Date.now() >= endOfDay.getTime();
 }
 
+// Anniversaries sort by their next occurrence.
+const sortMs = (i) => (isAnniv(i) ? nextAnniv(originOf(i)) : startMs(i.ev));
+
 function visible() {
   return events
     .filter((i) => !i.style.hidden && !expired(i))
     .sort((a, b) => {
-      const na = startMs(a.ev) >= Date.now(), nb = startMs(b.ev) >= Date.now();
+      const ka = sortMs(a), kb = sortMs(b);
+      const na = ka >= Date.now(), nb = kb >= Date.now();
       if (na !== nb) return na ? -1 : 1;
-      return na ? startMs(a.ev) - startMs(b.ev) : startMs(b.ev) - startMs(a.ev);
+      return na ? ka - kb : kb - ka;
     });
 }
 
@@ -202,7 +248,7 @@ function render() {
       <button class="edit" data-i="${idx}" title="Customize">✎</button>
       <div class="name">${esc(st.emoji ? st.emoji + ' ' : '')}${esc(st.name || item.ev.summary || '(no title)')}</div>
       <div class="when">${esc(when)} · ${esc(item.calName)}</div>
-      <div class="big"></div><div class="dir"></div>
+      <div class="big"></div><div class="dir"></div><div class="next"></div>
     </article>`;
   }).join('');
   grid.onclick = (e) => { const b = e.target.closest('.edit'); if (b) openEditor(visible()[+b.dataset.i]); };
@@ -220,44 +266,92 @@ function tick() {
     const f = format(item, now);
     el.classList.toggle('past', f.past); el.classList.toggle('future', !f.past);
     el.querySelector('.big').textContent = f.text;
+    el.querySelector('.next').textContent = f.sub || '';
     el.querySelector('.dir').style.visibility = f.today ? 'hidden' : 'visible';
   });
 }
 setInterval(tick, 1000);
 
 // ---------- event editor ----------
-let editing = null;
+let editing = null; // null while adding a new event
+const pad = (n) => String(n).padStart(2, '0');
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const writable = () => calendars.filter((c) => c.accessRole === 'owner' || c.accessRole === 'writer');
+
 function openEditor(item) {
-  editing = item;
-  const st = item.style;
-  $('edTitle').textContent = item.ev.summary || '(no title)';
+  editing = item || null;
+  const adding = !item;
+  const st = adding ? {} : item.style;
+  $('edTitle').textContent = adding ? 'New event' : (item.ev.summary || '(no title)');
+  $('edSummary').value = adding ? '' : (item.ev.summary || '');
+  if (adding) { $('edDate').value = ymd(new Date()); $('edTime').value = ''; }
+  else if (isAllDay(item.ev)) { $('edDate').value = item.originDate || item.ev.start.date; $('edTime').value = ''; }
+  else { const d = new Date(item.ev.start.dateTime); $('edDate').value = ymd(d); $('edTime').value = `${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+  $('edCalRow').hidden = $('edYearlyRow').hidden = !adding;
+  if (adding) {
+    const cals = writable();
+    $('edCal').innerHTML = cals.map((c) => `<option value="${esc(c.id)}">${esc(c.summary)}</option>`).join('');
+    const pref = cals.find((c) => settings.calendars[c.id] === 'all') || cals.find((c) => /^countdown$/i.test(c.summary));
+    if (pref) $('edCal').value = pref.id;
+    $('edYearly').checked = false;
+  }
   $('edName').value = st.name || '';
   $('edEmoji').value = st.emoji || '';
   $('edColor').value = st.color || '#4f46e5';
   $('edFormat').value = st.format || 'auto';
   $('edSize').value = st.size || 'm';
   $('edHidden').checked = !!st.hidden;
-  const priv = item.priv || {};
-  $('edTracked').checked = priv.cdTracked === '1' || tagRegex().test(item.ev.summary || '') || tagRegex().test(item.ev.description || '');
+  $('edAnniv').checked = adding ? false : effAnniv(item);
+  $('edReset').hidden = adding;
+  if (adding) $('edTracked').checked = true;
+  else {
+    const priv = item.priv || {};
+    $('edTracked').checked = priv.cdTracked === '1' || tagRegex().test(item.ev.summary || '') || tagRegex().test(item.ev.description || '');
+  }
   $('editor').showModal();
 }
+$('addBtn').onclick = () => openEditor(null);
 
-async function patchEvent(item, style, tracked) {
-  // Recurring instances: store on the series so all instances share the style.
-  const id = item.ev.recurringEventId || item.ev.id;
-  const priv = { cdStyle: JSON.stringify(style) };
-  if (tracked !== undefined) priv.cdTracked = tracked ? '1' : '0';
-  const res = await api(`/calendars/${encodeURIComponent(item.calId)}/events/${encodeURIComponent(id)}`, {
-    method: 'PATCH', body: JSON.stringify({ extendedProperties: { private: priv } }),
-  });
-  // Apply locally so the change shows immediately, without waiting on a re-fetch that may return stale data.
-  const saved = parseStyle(res.extendedProperties && res.extendedProperties.private && res.extendedProperties.private.cdStyle);
-  for (const it of events) {
-    if (it.calId === item.calId && (it.ev.id === id || it.ev.recurringEventId === id)) {
-      it.style = saved;
-      it.priv = { ...it.priv, cdStyle: JSON.stringify(saved) };
-    }
+// start/end body for all-day (blank time) or timed events
+function whenBody(date, time, durationMs) {
+  if (!time) {
+    const { y, m, d } = parseDate(date);
+    return { start: { date, dateTime: null, timeZone: null }, end: { date: ymd(new Date(y, m - 1, d + 1)), dateTime: null, timeZone: null } };
   }
+  const start = new Date(`${date}T${time}`);
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return {
+    start: { dateTime: start.toISOString(), timeZone: tz, date: null },
+    end: { dateTime: new Date(start.getTime() + (durationMs || 36e5)).toISOString(), timeZone: tz, date: null },
+  };
+}
+
+async function saveEvent(style, tracked) {
+  const summary = $('edSummary').value.trim();
+  const date = $('edDate').value, time = $('edTime').value;
+  if (!summary || !date) throw new Error('Title and date are required.');
+  const priv = { cdStyle: JSON.stringify(style), cdTracked: tracked ? '1' : '0' };
+  if (!editing) {
+    const calId = $('edCal').value;
+    const body = { summary, ...whenBody(date, time), extendedProperties: { private: priv } };
+    if ($('edYearly').checked) body.recurrence = ['RRULE:FREQ=YEARLY'];
+    await api(`/calendars/${encodeURIComponent(calId)}/events`, { method: 'POST', body: JSON.stringify(body) });
+    // Make sure the new event is visible under the calendar's display mode.
+    if (!settings.calendars[calId] || settings.calendars[calId] === 'off') { settings.calendars[calId] = 'tag'; saveSettings(); }
+    return;
+  }
+  const ev = editing.ev;
+  const id = ev.recurringEventId || ev.id; // style/title/date live on the series
+  const body = { extendedProperties: { private: priv } };
+  if (summary !== (ev.summary || '')) body.summary = summary;
+  const curDate = editing.originDate || (isAllDay(ev) ? ev.start.date : '');
+  const d0 = isAllDay(ev) ? null : new Date(ev.start.dateTime);
+  const curTime = d0 ? `${pad(d0.getHours())}:${pad(d0.getMinutes())}` : '';
+  if (isAllDay(ev) ? (date !== curDate || time) : (date !== ymd(d0) || time !== curTime)) {
+    const dur = isAllDay(ev) ? 0 : new Date(ev.end.dateTime) - d0;
+    Object.assign(body, whenBody(date, time, dur));
+  }
+  await api(`/calendars/${encodeURIComponent(editing.calId)}/events/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
 }
 
 $('edSave').onclick = async (e) => {
@@ -266,14 +360,22 @@ $('edSave').onclick = async (e) => {
     name: $('edName').value.trim(), emoji: $('edEmoji').value.trim(), color: $('edColor').value,
     format: $('edFormat').value, size: $('edSize').value, hidden: $('edHidden').checked,
   };
+  // Only pin the choice when it differs from the automatic default.
+  const auto = editing ? autoAnniv(editing) : false;
+  if ($('edAnniv').checked !== auto) style.anniv = $('edAnniv').checked;
   try {
-    await patchEvent(editing, style, $('edTracked').checked);
-    $('editor').close(); render();
+    await saveEvent(style, $('edTracked').checked);
+    $('editor').close(); load();
   } catch (err) { setStatus(err.message); $('editor').close(); }
 };
 $('edReset').onclick = async () => {
-  try { await patchEvent(editing, {}, undefined); $('editor').close(); render(); }
-  catch (err) { setStatus(err.message); $('editor').close(); }
+  try {
+    const id = editing.ev.recurringEventId || editing.ev.id;
+    await api(`/calendars/${encodeURIComponent(editing.calId)}/events/${encodeURIComponent(id)}`, {
+      method: 'PATCH', body: JSON.stringify({ extendedProperties: { private: { cdStyle: '{}' } } }),
+    });
+    $('editor').close(); load();
+  } catch (err) { setStatus(err.message); $('editor').close(); }
 };
 document.querySelector('#editorForm [value=cancel]').onclick = () => $('editor').close();
 

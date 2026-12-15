@@ -10,6 +10,7 @@
 <header>
   <h1>⏳ Countdown Calendar</h1>
   <div class="actions">
+    <button id="addBtn" hidden>+ Add</button>
     <button id="refresh" hidden>Refresh</button>
     <button id="settingsBtn">Settings</button>
     <button id="signin">Sign in with Google</button>
@@ -53,6 +54,11 @@
 <dialog id="editor">
   <form method="dialog" id="editorForm">
     <h2 id="edTitle">Event</h2>
+    <label>Title <input id="edSummary"></label>
+    <label>Date <input id="edDate" type="date"></label>
+    <label>Time (blank = all day) <input id="edTime" type="time"></label>
+    <label id="edCalRow">Calendar <select id="edCal"></select></label>
+    <label class="row" id="edYearlyRow"><input id="edYearly" type="checkbox"> Repeats yearly</label>
     <label>Display name <input id="edName"></label>
     <label>Emoji <input id="edEmoji" maxlength="4"></label>
     <label>Color <input id="edColor" type="color" value="#4f46e5"></label>
@@ -68,6 +74,7 @@
       <select id="edSize"><option value="s">Small</option><option value="m">Medium</option><option value="l">Large</option></select>
     </label>
     <label class="row"><input id="edTracked" type="checkbox"> Tracked (adds the tag to this event)</label>
+    <label class="row"><input id="edAnniv" type="checkbox"> Anniversary: show days since, plus days until the next one</label>
     <label class="row"><input id="edHidden" type="checkbox"> Hide this event</label>
     <menu>
       <button value="cancel">Cancel</button>
