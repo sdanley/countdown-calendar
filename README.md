@@ -27,6 +27,13 @@ The client ID is not a secret and is stored only in your browser's localStorage.
 - **Export / Import:** Settings → Backup saves settings as JSON; tick *Include card data* to also include each event's look/display choices (re-applied to matching events on import; sign in first).
 - Layout adapts to phones (single column, full-width search and dialogs).
 
+- **Hide:** the 🙈 button on a card (or `h` with the card focused) hides it instantly, with an Undo toast. **Show hidden** in the header reveals hidden cards (dimmed) so you can 👁 unhide them.
+- **Offline:** a service worker caches the app, and the last loaded events are kept in the browser, so the page opens instantly and offline (edits need a connection).
+
+## Code layout / tests
+
+`dates.js` (date + anniversary logic), `markdown.js`, `scene.js` (card looks), `app.js` (UI, Google API, editor). Unit tests: `npm test` (Node 18+, no dependencies).
+
 ## Local
 
 `python3 -m http.server 8000`

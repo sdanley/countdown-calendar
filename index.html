@@ -11,6 +11,7 @@
   <h1>⏳ Countdown Calendar</h1>
   <div class="actions">
     <span id="sizes" class="seg" title="Card size (Auto uses each event's own size)"><button data-s="auto">Auto</button><button data-s="s">S</button><button data-s="m">M</button><button data-s="l">L</button></span>
+    <label class="showh"><input id="showHidden" type="checkbox"> Show hidden</label>
     <input id="search" type="search" placeholder="Search events…" aria-label="Search events">
     <button id="addBtn" hidden>+ Add</button>
     <button id="holBtn" hidden>🎉 Holidays</button>
@@ -21,6 +22,7 @@
   </div>
 </header>
 
+<div id="toast" class="toast" role="status" hidden></div>
 <main>
   <p id="status" class="status"></p>
   <section id="grid" class="grid"></section>
@@ -146,7 +148,7 @@
 </dialog>
 
 <script src="scene.js"></script>
-<script src="app.js"></script>
+<script type="module" src="app.js"></script>
 <script src="https://accounts.google.com/gsi/client" async defer onload="window.gisReady && window.gisReady()"></script>
 </body>
 </html>

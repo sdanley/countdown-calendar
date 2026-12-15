@@ -68,3 +68,11 @@ dialog menu a { margin-right:auto; align-self:center; }
   button, select, input { min-height:2.3rem; }
 }
 .card > .grab { position:absolute; }
+
+.card .hide { position:absolute; top:.5rem; right:2.7rem; padding:.2rem .5rem; background:rgba(15,23,42,.55); opacity:0; z-index:10; }
+.card:hover .hide, .card:focus-within .hide, .card.is-hidden .hide { opacity:.7; } .card .hide:hover { opacity:1; }
+@media (hover:none) { .card .hide { opacity:.6; } }
+.card.is-hidden { opacity:.5; outline:1px dashed #94a3b8; }
+.showh { color:var(--muted); font-size:.85rem; margin-right:.4rem; }
+.toast { position:fixed; bottom:1rem; left:50%; transform:translateX(-50%); background:#1e293b; border:1px solid #475569; padding:.5rem .9rem; border-radius:8px; display:flex; gap:.8rem; align-items:center; z-index:100; }
+.toast[hidden] { display:none; }

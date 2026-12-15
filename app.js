@@ -2,9 +2,15 @@
 
 const SCOPES = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.events';
 const API = 'https://www.googleapis.com/calendar/v3';
+import {
+  isAllDay, startMs, dayDiff, parseDate, originOf, autoAnniv, effAnniv, isAnniv, hasRealYear,
+  nextAnniv, expired, sortInfo, pad, ymd, format as formatItem,
+} from './dates.js';
+import { esc, markdown } from './markdown.js';
+const format = (item, now) => formatItem(item, now, settings.sinceWindow ?? 14);
 const $ = (id) => document.getElementById(id);
 
-const defaults = { clientId: '', tag: 'countdown', calendars: {}, maxPast: '', maxFuture: 730, local: {}, scenes: true, order: 'soonest', sinceWindow: 14, size: 'auto' };
+const defaults = { clientId: '', tag: 'countdown', calendars: {}, maxPast: '', maxFuture: 730, local: {}, scenes: true, order: 'soonest', sinceWindow: 14, size: 'auto', showHidden: false };
 let settings = { ...defaults, ...JSON.parse(localStorage.getItem('cd.settings') || '{}') };
 settings.local = settings.local || {};
 let token = null; // { value, expires }
@@ -47,7 +53,7 @@ $('signin').onclick = () => {
 };
 $('signout').onclick = () => {
   if (token) google.accounts.oauth2.revoke(token.value);
-  token = null; events = [];
+  token = null; events = []; localStorage.removeItem('cd.cache');
   sessionStorage.removeItem('cd.token'); localStorage.removeItem('cd.signedIn');
   $('signin').hidden = false; $('signout').hidden = true; $('refresh').hidden = true; $('addBtn').hidden = true; $('holBtn').hidden = true;
   render();
@@ -139,10 +145,18 @@ async function load() {
     pendingAdds.push(...stillPending.splice(0));
     events = collapseRecurring(out);
     setStatus('');
+    saveCache();
     render();
-  } catch (e) { setStatus(e.message); }
+  } catch (e) { setStatus(events.length ? `Offline or error — showing saved data. (${e.message})` : e.message); }
 }
 
+// Last successful load, so the page can show something instantly (and offline).
+function saveCache() {
+  try { localStorage.setItem('cd.cache', JSON.stringify({ events, calendars, at: Date.now() })); } catch { /* storage full */ }
+}
+function loadCache() {
+  try { const c = JSON.parse(localStorage.getItem('cd.cache') || 'null'); if (c) { events = c.events || []; calendars = c.calendars || []; } } catch { /* ignore */ }
+}
 function parseStyle(s) { try { return s ? JSON.parse(s) : {}; } catch { return {}; } }
 
 // Recurring series show only their nearest instance to now.
@@ -159,93 +173,6 @@ function collapseRecurring(list) {
 }
 
 // ---------- time ----------
-const isAllDay = (ev) => !!ev.start.date;
-function startMs(ev) {
-  if (isAllDay(ev)) { const [y, m, d] = ev.start.date.split('-').map(Number); return new Date(y, m - 1, d).getTime(); }
-  return new Date(ev.start.dateTime).getTime();
-}
-
-function dayDiff(ms) { // calendar-day difference between local today and event day
-  const a = new Date(); a.setHours(0, 0, 0, 0);
-  return Math.round((ms - a.getTime()) / 864e5);
-}
-
-const parseDate = (s) => { const [y, m, d] = s.split('-').map(Number); return { y, m, d }; };
-const originOf = (item) => item.originDate || item.ev.start.date || null;
-// Anniversary mode defaults on for birthday-like events unless the user chose explicitly.
-const ANNIV_TITLE = /birthday|b-?day|anniversary/i;
-function autoAnniv(item) {
-  if (!originOf(item) || !item.ev.start.date) return false;
-  return item.ev.eventType === 'birthday' || ANNIV_TITLE.test(item.ev.summary || '')
-    || (item.recurrence || []).some((r) => /FREQ=YEARLY/i.test(r));
-}
-const effAnniv = (item) => (item.style.anniv === undefined ? autoAnniv(item) : !!item.style.anniv);
-const isAnniv = (item) => !!(originOf(item) && effAnniv(item));
-// Contacts/Google birthdays without a birth year use a placeholder year (e.g. 1604).
-const hasRealYear = (origin) => parseDate(origin).y > 1900;
-const isLeap = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
-function nextAnniv(origin) {
-  const { m, d } = parseDate(origin);
-  const t = new Date(); t.setHours(0, 0, 0, 0);
-  // Feb 29 falls on Feb 28 in non-leap years.
-  const at = (y) => new Date(y, m - 1, m === 2 && d === 29 && !isLeap(y) ? 28 : d);
-  let n = at(t.getFullYear());
-  if (n < t) n = at(t.getFullYear() + 1);
-  return n.getTime();
-}
-function prevAnniv(origin) { // most recent occurrence on or before today
-  const { m, d } = parseDate(origin);
-  const t = new Date(); t.setHours(0, 0, 0, 0);
-  const at = (y) => new Date(y, m - 1, m === 2 && d === 29 && !isLeap(y) ? 28 : d);
-  const n = at(t.getFullYear());
-  return (n <= t ? n : at(t.getFullYear() - 1)).getTime();
-}
-const fmtDate = (ms) => new Date(ms).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
-const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
-
-function format(item, now) {
-  if (isAnniv(item)) {
-    const o = parseDate(originOf(item));
-    if (!hasRealYear(originOf(item))) {
-      const until = dayDiff(nextAnniv(originOf(item)));
-      return { text: until === 0 ? 'Today' : plural(until, 'day'), past: false, today: until === 0 };
-    }
-    const firstMs = new Date(o.y, o.m - 1, o.d).getTime();
-    const sinceFirst = -dayDiff(firstMs);
-    if (sinceFirst >= 0) {
-      const nextMs = nextAnniv(originOf(item)), lastMs = prevAnniv(originOf(item));
-      const until = dayDiff(nextMs), sinceLast = -dayDiff(lastMs);
-      const win = item.style.window !== undefined && item.style.window !== '' ? +item.style.window : (settings.sinceWindow ?? 14);
-      const showSince = sinceLast <= win; // recent enough to lead with "since last"
-      const ago = (n) => (n === 0 ? 'today' : plural(n, 'day') + ' ago');
-      const years = new Date(lastMs).getFullYear() - o.y; // completed years as of the last occurrence
-      const lines = [`🎂 ${plural(years, 'year')} · ${years + 1} on ${fmtDate(nextMs)}`];
-      if (!showSince) lines.push(sinceLast >= 0 && lastMs !== firstMs ? `Last: ${fmtDate(lastMs)} · ${ago(sinceLast)}` : null);
-      else lines.push(until === 0 ? '🎉 Today!' : `Next: ${fmtDate(nextMs)} · in ${plural(until, 'day')}`);
-      if (lastMs !== firstMs || !showSince) lines.push(`First: ${fmtDate(firstMs)} · ${ago(sinceFirst)}`);
-      const sub = lines.filter(Boolean).join('\n');
-      if (showSince) return { text: sinceLast === 0 ? 'Today' : plural(sinceLast, 'day'), past: true, today: sinceLast === 0, sub };
-      return { text: until === 0 ? 'Today' : plural(until, 'day'), past: false, today: until === 0, sub };
-    }
-  }
-  const ms = startMs(item.ev);
-  const fmt = item.style.format || 'auto';
-  const allDay = isAllDay(item.ev);
-  if (!allDay && ms <= now) return { text: 'Started', past: true, today: true };
-  if ((allDay && fmt === 'auto') || fmt === 'days') {
-    const d = allDay ? dayDiff(ms) : Math.trunc((ms - now) / 864e5);
-    const n = Math.abs(d);
-    return { text: d === 0 ? 'Today' : `${n} day${n === 1 ? '' : 's'}`, past: d < 0, today: d === 0 };
-  }
-  let diff = Math.abs(ms - now) / 1000 | 0;
-  const d = Math.floor(diff / 86400); diff %= 86400;
-  const h = Math.floor(diff / 3600); diff %= 3600;
-  const m = Math.floor(diff / 60); const s = diff % 60;
-  let text = `${d}d ${h}h ${m}m`;
-  if (fmt === 'dhms') text += ` ${s}s`;
-  return { text, past: ms < now };
-}
-
 // ---------- generated scene backgrounds ----------
 const SERIES_MONTH = { easter: 4 };
 const sceneCache = new Map();
@@ -272,54 +199,6 @@ function lookFor(item) {
 const lookOff = (item) => settings.scenes === false || item.style.look === 'none' || item.style.scene === false;
 
 // ---------- markdown (descriptions) ----------
-function mdInline(src) {
-  const codes = [];
-  let s = esc(src).replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
-  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>')
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^*])\*(?!\s)(.+?)\*(?!\*)/g, '$1<em>$2</em>')
-    .replace(/~~(.+?)~~/g, '<del>$1</del>');
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
-}
-
-// Small, safe subset: everything is escaped first; only http(s) links are allowed.
-function markdown(text) {
-  let t = String(text || '').replace(/\r\n?/g, '\n');
-  if (/<(br|p|div|li|ul|ol|a|b|i|u|strong|em)\b/i.test(t)) { // Google Calendar's own editor stores HTML
-    t = t.replace(/<a\s[^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/gis, '[$2]($1)')
-      .replace(/<\s*br\s*\/?>/gi, '\n').replace(/<\/(p|div|ul|ol)>/gi, '\n').replace(/<li[^>]*>/gi, '- ')
-      .replace(/<(b|strong)>(.*?)<\/\1>/gis, '**$2**').replace(/<(i|em)>(.*?)<\/\1>/gis, '*$2*')
-      .replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
-  }
-  const out = [];
-  let list = null, para = [], code = null;
-  const flush = () => { if (para.length) out.push('<p>' + para.map(mdInline).join('<br>') + '</p>'); para = []; };
-  const closeList = () => { if (list) { out.push(`</${list}>`); list = null; } };
-  for (const line of t.split('\n')) {
-    if (/^```/.test(line)) {
-      if (code) { out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`); code = null; } else { flush(); closeList(); code = []; }
-      continue;
-    }
-    if (code) { code.push(line); continue; }
-    let m;
-    if (!line.trim()) { flush(); closeList(); }
-    else if ((m = line.match(/^(#{1,4})\s+(.*)/))) { flush(); closeList(); out.push(`<h${m[1].length + 2}>${mdInline(m[2])}</h${m[1].length + 2}>`); }
-    else if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) { flush(); closeList(); out.push('<hr>'); }
-    else if ((m = line.match(/^\s*>\s?(.*)/))) { flush(); closeList(); out.push(`<blockquote>${mdInline(m[1])}</blockquote>`); }
-    else if ((m = line.match(/^\s*([-*+]|\d+[.)])\s+(.*)/))) {
-      flush();
-      const kind = /\d/.test(m[1]) ? 'ol' : 'ul';
-      if (list !== kind) { closeList(); out.push(`<${kind}>`); list = kind; }
-      out.push(`<li>${mdInline(m[2])}</li>`);
-    } else { closeList(); para.push(line); }
-  }
-  if (code) out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`);
-  flush(); closeList();
-  return out.join('');
-}
-
 // ---------- event details ----------
 let detailItem = null;
 function originLabel(item) {
@@ -348,27 +227,8 @@ $('detEdit').onclick = () => { $('detail').close(); openEditor(detailItem); };
 
 // ---------- render ----------
 function setStatus(t) { $('status').textContent = t; }
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // Timed events have no count-up: they disappear once their day has ended.
-function expired(item) {
-  if (isAllDay(item.ev)) return false;
-  const ms = startMs(item.ev);
-  const endOfDay = new Date(ms); endOfDay.setHours(24, 0, 0, 0);
-  return Date.now() >= endOfDay.getTime();
-}
-
-// Anniversaries sort by their next occurrence.
-function sortInfo(i) {
-  const ms = startMs(i.ev);
-  if (isAnniv(i)) {
-    const o = parseDate(originOf(i));
-    if (new Date(o.y, o.m - 1, o.d).getTime() <= Date.now()) return { ms: nextAnniv(originOf(i)), upcoming: true };
-  }
-  // All-day events happening today still count as upcoming.
-  return { ms, upcoming: isAllDay(i.ev) ? dayDiff(ms) >= 0 : ms >= Date.now() };
-}
-
 let searchText = '';
 function matchesSearch(i) {
   if (!searchText) return true;
@@ -380,7 +240,7 @@ $('search').oninput = (e) => { searchText = e.target.value.trim().toLowerCase();
 
 function visible() {
   return events
-    .filter((i) => !i.style.hidden && !expired(i) && matchesSearch(i))
+    .filter((i) => (settings.showHidden || !i.style.hidden) && !expired(i) && matchesSearch(i))
     .sort((a, b) => {
       const A = sortInfo(a), B = sortInfo(b);
       if (settings.order === 'date') return A.ms - B.ms;
@@ -397,6 +257,28 @@ $('sizes').onclick = (e) => {
   settings.size = b.dataset.s; saveSettings(); markSizes(); render();
 };
 markSizes();
+
+let toastTimer;
+function toast(text, undo) {
+  const t = $('toast');
+  t.innerHTML = `<span>${esc(text)}</span>${undo ? '<button type="button">Undo</button>' : ''}`;
+  t.hidden = false;
+  if (undo) t.querySelector('button').onclick = () => { t.hidden = true; undo(); };
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 6000);
+}
+async function setHidden(item, hidden) {
+  const prev = !!item.style.hidden;
+  const apply = async (h) => {
+    item.style = { ...item.style, hidden: h };
+    item.priv = { ...(item.priv || {}), cdStyle: JSON.stringify(item.style), cdTracked: (item.priv || {}).cdTracked || '0' };
+    render();
+    try { await writeMeta(item, item.priv); saveCache(); } catch (err) { setStatus(err.message); }
+  };
+  await apply(hidden);
+  if (hidden) toast('Card hidden', () => apply(prev));
+}
+$('showHidden').checked = !!settings.showHidden;
+$('showHidden').onchange = (e) => { settings.showHidden = e.target.checked; saveSettings(); render(); };
 
 async function cycleSize(item) {
   const next = { s: 'm', m: 'l', l: 's' }[item.style.size || 'm'];
@@ -416,7 +298,8 @@ function render() {
     const st = item.style;
     // Anniversaries show their original date, not the nearest repeat.
     const when = isAllDay(item.ev) ? (isAnniv(item) ? originLabel(item) : item.ev.start.date) : new Date(item.ev.start.dateTime).toLocaleString();
-    return `<article class="card ${sizeOf(st)}" data-i="${idx}" tabindex="0" role="button" aria-label="${esc(st.name || item.ev.summary || 'event')}" style="--accent:${esc(st.color || '#4f46e5')}">
+    return `<article class="card ${sizeOf(st)}${st.hidden ? ' is-hidden' : ''}" data-i="${idx}" tabindex="0" role="button" aria-label="${esc(st.name || item.ev.summary || 'event')}" style="--accent:${esc(st.color || '#4f46e5')}">
+      <button class="hide" data-i="${idx}" title="${st.hidden ? 'Unhide' : 'Hide'} (h)" aria-label="${st.hidden ? 'Unhide' : 'Hide'}">${st.hidden ? '👁' : '🙈'}</button>
       <button class="edit" data-i="${idx}" title="Customize" aria-label="Customize">✎</button>
       ${settings.size === 'auto' ? `<button class="grab" data-i="${idx}" title="Resize card (S → M → L)" aria-label="Resize card">⤡</button>` : ''}
       <div class="name">${esc(st.emoji ? st.emoji + ' ' : '')}${esc(st.name || item.ev.summary || '(no title)')}</div>
@@ -429,6 +312,7 @@ function render() {
     if (!card) return;
     const item = visible()[+card.dataset.i];
     if (e.target.closest('.edit')) openEditor(item);
+    else if (e.target.closest('.hide')) setHidden(item, !item.style.hidden);
     else if (e.target.closest('.grab')) cycleSize(item);
     else openDetail(item);
   };
@@ -438,6 +322,7 @@ function render() {
     const item = visible()[+card.dataset.i];
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(item); }
     else if (e.key === 'e') openEditor(item);
+    else if (e.key === 'h') setHidden(item, !item.style.hidden);
     else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); (card.nextElementSibling || card).focus(); }
     else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); (card.previousElementSibling || card).focus(); }
   };
@@ -477,8 +362,6 @@ setInterval(tick, 1000);
 // ---------- event editor ----------
 let editing = null; // null while adding a new event
 const pendingAdds = [];
-const pad = (n) => String(n).padStart(2, '0');
-const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const writable = () => calendars.filter((c) => writableCal(c) && settings.calendars[c.id] !== 'hide');
 
 function openEditor(item) {
@@ -826,5 +709,7 @@ $('importFile').onchange = async (e) => {
   } catch (err) { msg.textContent = err.message; }
 };
 
+loadCache();
 render();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 if (window.google) initAuth();
