@@ -4,7 +4,7 @@ const SCOPES = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly h
 const API = 'https://www.googleapis.com/calendar/v3';
 const $ = (id) => document.getElementById(id);
 
-const defaults = { clientId: '', tag: 'countdown', calendars: {}, maxPast: '', maxFuture: 730, scenes: true, order: 'soonest' };
+const defaults = { clientId: '', tag: 'countdown', calendars: {}, maxPast: '', maxFuture: 730, scenes: true, order: 'soonest', sinceWindow: 14 };
 let settings = { ...defaults, ...JSON.parse(localStorage.getItem('cd.settings') || '{}') };
 let token = null; // { value, expires }
 let tokenClient = null;
@@ -179,6 +179,14 @@ function nextAnniv(origin) {
   if (n < t) n = at(t.getFullYear() + 1);
   return n.getTime();
 }
+function prevAnniv(origin) { // most recent occurrence on or before today
+  const { m, d } = parseDate(origin);
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  const at = (y) => new Date(y, m - 1, m === 2 && d === 29 && !isLeap(y) ? 28 : d);
+  const n = at(t.getFullYear());
+  return (n <= t ? n : at(t.getFullYear() - 1)).getTime();
+}
+const fmtDate = (ms) => new Date(ms).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
 
 function format(item, now) {
@@ -188,11 +196,21 @@ function format(item, now) {
       const until = dayDiff(nextAnniv(originOf(item)));
       return { text: until === 0 ? 'Today' : plural(until, 'day'), past: false, today: until === 0 };
     }
-    const since = -dayDiff(new Date(o.y, o.m - 1, o.d).getTime());
-    if (since >= 0) {
-      const until = dayDiff(nextAnniv(originOf(item)));
-      return { text: since === 0 ? 'Today' : plural(since, 'day'), past: true, today: since === 0,
-        sub: until === 0 ? '🎉 Today!' : 'Next in ' + plural(until, 'day') };
+    const firstMs = new Date(o.y, o.m - 1, o.d).getTime();
+    const sinceFirst = -dayDiff(firstMs);
+    if (sinceFirst >= 0) {
+      const nextMs = nextAnniv(originOf(item)), lastMs = prevAnniv(originOf(item));
+      const until = dayDiff(nextMs), sinceLast = -dayDiff(lastMs);
+      const win = item.style.window !== undefined && item.style.window !== '' ? +item.style.window : (settings.sinceWindow ?? 14);
+      const showSince = sinceLast <= win; // recent enough to lead with "since last"
+      const ago = (n) => (n === 0 ? 'today' : plural(n, 'day') + ' ago');
+      const lines = [];
+      if (!showSince) lines.push(sinceLast >= 0 && lastMs !== firstMs ? `Last: ${fmtDate(lastMs)} · ${ago(sinceLast)}` : null);
+      else lines.push(until === 0 ? '🎉 Today!' : `Next: ${fmtDate(nextMs)} · in ${plural(until, 'day')}`);
+      if (lastMs !== firstMs || !showSince) lines.push(`First: ${fmtDate(firstMs)} · ${ago(sinceFirst)}`);
+      const sub = lines.filter(Boolean).join('\n');
+      if (showSince) return { text: sinceLast === 0 ? 'Today' : plural(sinceLast, 'day'), past: true, today: sinceLast === 0, sub };
+      return { text: until === 0 ? 'Today' : plural(until, 'day'), past: false, today: until === 0, sub };
     }
   }
   const ms = startMs(item.ev);
@@ -353,6 +371,7 @@ function openEditor(item) {
   $('edAnniv').checked = adding ? false : effAnniv(item);
   $('edLook').value = st.scene === false ? 'none' : (st.look || 'auto');
   $('edSceneSeed').value = st.sceneSeed || '';
+  $('edWindow').value = st.window === undefined ? '' : st.window;
   $('edReset').hidden = adding;
   if (adding) $('edTracked').checked = true;
   else {
@@ -414,6 +433,7 @@ $('edSave').onclick = async (e) => {
   // Only pin the choice when it differs from the automatic default.
   const auto = editing ? autoAnniv(editing) : false;
   if ($('edLook').value !== 'auto') style.look = $('edLook').value;
+  if ($('edWindow').value !== '') style.window = Math.max(0, +$('edWindow').value);
   if ($('edSceneSeed').value.trim()) style.sceneSeed = $('edSceneSeed').value.trim();
   if ($('edAnniv').checked !== auto) style.anniv = $('edAnniv').checked;
   try {
@@ -553,6 +573,7 @@ function openSettings() {
   $('maxFuture').value = settings.maxFuture;
   $('scenes').checked = settings.scenes !== false;
   $('order').value = settings.order || 'soonest';
+  $('sinceWindow').value = settings.sinceWindow ?? 14;
   const list = $('calList');
   if (calendars.length) {
     list.innerHTML = calendars.map((c) => `<div class="cal"><span>${esc(c.summary)}</span>
@@ -573,6 +594,7 @@ $('saveSettings').onclick = (e) => {
   settings.maxFuture = +$('maxFuture').value || 730;
   settings.scenes = $('scenes').checked;
   settings.order = $('order').value;
+  settings.sinceWindow = $('sinceWindow').value === '' ? 14 : Math.max(0, +$('sinceWindow').value);
   document.querySelectorAll('#calList select').forEach((s) => { settings.calendars[s.dataset.id] = s.value; });
   saveSettings();
   $('settings').close();

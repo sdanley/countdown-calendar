@@ -39,6 +39,9 @@
       <div id="calList"><em>Sign in to load calendars.</em></div>
       <small><b>Show all</b>: every event in that calendar. <b>Tag only</b>: only tagged events from that calendar.</small>
     </fieldset>
+    <label>Anniversary: lead with "since last" for this many days after each occurrence
+      <input id="sinceWindow" type="number" min="0" value="14">
+    </label>
     <label>Order
       <select id="order">
         <option value="soonest">Soonest first, then past (most recent first)</option>
@@ -82,6 +85,7 @@
       <select id="edSize"><option value="s">Small</option><option value="m">Medium</option><option value="l">Large</option></select>
     </label>
     <label class="row"><input id="edTracked" type="checkbox"> Tracked (adds the tag to this event)</label>
+    <label>Anniversary "since" window in days (blank = default)<input id="edWindow" type="number" min="0"></label>
     <label class="row"><input id="edAnniv" type="checkbox"> Anniversary: show days since, plus days until the next one</label>
     <label>Card look
       <select id="edLook">
