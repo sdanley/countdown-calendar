@@ -66,9 +66,10 @@
   <form method="dialog" id="editorForm">
     <h2 id="edTitle">Event</h2>
     <label>Title <input id="edSummary"></label>
+    <label>Description (Markdown supported) <textarea id="edDesc" rows="4"></textarea></label>
     <label>Date <input id="edDate" type="date"></label>
     <label>Time (blank = all day) <input id="edTime" type="time"></label>
-    <label id="edCalRow">Calendar <select id="edCal"></select></label>
+    <label id="edCalRow">Calendar (change to move the event) <select id="edCal"></select></label>
     <label class="row" id="edYearlyRow"><input id="edYearly" type="checkbox"> Repeats yearly</label>
     <label>Display name <input id="edName"></label>
     <label>Emoji <input id="edEmoji" maxlength="4"></label>
@@ -98,13 +99,26 @@
     </label>
     <label>Look variation (optional text, changes the generated look)<input id="edSceneSeed"></label>
     <label class="row"><input id="edHidden" type="checkbox"> Hide this event</label>
+    <small id="edRoNote" hidden>This calendar is read-only, so the title, date and description cannot be changed. Look and display choices are saved in this browser only.</small>
     <p id="edError" class="error"></p>
     <menu>
       <button value="cancel">Cancel</button>
+      <button type="button" id="edDelete" class="danger">Delete</button>
       <button value="reset" id="edReset" type="button">Reset</button>
       <button value="save" id="edSave">Save</button>
     </menu>
   </form>
+</dialog>
+
+<dialog id="detail">
+  <h2 id="detTitle"></h2>
+  <div id="detMeta" class="meta"></div>
+  <div id="detBody" class="md"></div>
+  <menu>
+    <a id="detLink" target="_blank" rel="noopener noreferrer" hidden>Open in Google Calendar</a>
+    <button type="button" id="detEdit">Edit</button>
+    <button type="button" id="detClose">Close</button>
+  </menu>
 </dialog>
 
 <dialog id="holidays">

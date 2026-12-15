@@ -4,8 +4,9 @@ const SCOPES = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly h
 const API = 'https://www.googleapis.com/calendar/v3';
 const $ = (id) => document.getElementById(id);
 
-const defaults = { clientId: '', tag: 'countdown', calendars: {}, maxPast: '', maxFuture: 730, scenes: true, order: 'soonest', sinceWindow: 14 };
+const defaults = { clientId: '', tag: 'countdown', calendars: {}, maxPast: '', maxFuture: 730, local: {}, scenes: true, order: 'soonest', sinceWindow: 14 };
 let settings = { ...defaults, ...JSON.parse(localStorage.getItem('cd.settings') || '{}') };
+settings.local = settings.local || {};
 let token = null; // { value, expires }
 let tokenClient = null;
 let calendars = [];
@@ -60,14 +61,30 @@ async function api(path, opts = {}) {
     headers: { Authorization: 'Bearer ' + token.value, 'Content-Type': 'application/json' },
   });
   if (!r.ok) throw new Error(`Google API ${r.status} on ${opts.method || 'GET'} ${path.split('?')[0].replace(/\/calendars\/[^/]+/, '/calendars/…')}: ${(await r.text()).replace(/\s+/g, ' ').slice(0, 200)}`);
-  return r.json();
+  const text = await r.text(); // DELETE returns an empty body
+  return text ? JSON.parse(text) : null;
 }
 
 // ---------- data ----------
+const writableCal = (c) => !!c && (c.accessRole === 'owner' || c.accessRole === 'writer');
+
+async function listAll(calId, params) {
+  const items = [];
+  let pageToken = '';
+  do {
+    const qs = new URLSearchParams({ maxResults: '250', ...params });
+    if (pageToken) qs.set('pageToken', pageToken);
+    const data = await api(`/calendars/${encodeURIComponent(calId)}/events?${qs}`);
+    items.push(...(data.items || []));
+    pageToken = data.nextPageToken || '';
+  } while (pageToken);
+  return items;
+}
+
 const tagRegex = () => new RegExp('(^|\\s)#' + settings.tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i');
 
 async function loadCalendars() {
-  const data = await api('/users/me/calendarList?minAccessRole=reader');
+  const data = await api('/users/me/calendarList?minAccessRole=reader&showHidden=true');
   calendars = data.items;
   // First run: auto-select a calendar called "Countdown"
   if (!Object.keys(settings.calendars).length) {
@@ -89,41 +106,31 @@ async function load() {
     await Promise.all(calendars.map(async (cal) => {
       const mode = settings.calendars[cal.id] || 'off';
       if (mode === 'off') return;
-      let pageToken = '';
-      do {
-        const qs = new URLSearchParams({ singleEvents: 'true', orderBy: 'startTime', maxResults: '250', timeMin, timeMax });
-        if (pageToken) qs.set('pageToken', pageToken);
-        const data = await api(`/calendars/${encodeURIComponent(cal.id)}/events?${qs}`);
-        for (const ev of data.items || []) {
-          if (ev.status === 'cancelled') continue;
-          const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
-          const tagged = priv.cdTracked === '1' || re.test(ev.summary || '') || re.test(ev.description || '');
-          if (mode === 'tag' && !tagged) continue;
-          out.push({ ev, calId: cal.id, calName: cal.summary, priv, style: parseStyle(priv.cdStyle) });
-        }
-        pageToken = data.nextPageToken || '';
-      } while (pageToken);
-    }));
-    // Styles are saved on the recurring master; instances don't carry them.
-    const keys = [...new Set(out.filter((i) => i.ev.recurringEventId).map((i) => i.calId + '|' + i.ev.recurringEventId))];
-    const masters = new Map();
-    await Promise.all(keys.map(async (key) => {
-      const [calId, id] = key.split('|');
-      try {
-        const m = await api(`/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(id)}`);
-        masters.set(key, { priv: (m.extendedProperties && m.extendedProperties.private) || {}, start: m.start, recurrence: m.recurrence || [],
-          summary: m.summary, description: m.description, location: m.location });
-      } catch { masters.set(key, { priv: {} }); }
-    }));
-    for (const i of out) {
-      const mp = i.ev.recurringEventId && masters.get(i.calId + '|' + i.ev.recurringEventId);
-      if (mp) {
-        i.priv = { ...i.priv, ...mp.priv }; i.style = parseStyle(i.priv.cdStyle);
-        i.originDate = mp.start && mp.start.date;
-        i.recurrence = mp.recurrence;
-        i.master = { summary: mp.summary, description: mp.description, location: mp.location, start: mp.start };
+      // Window of expanded instances, plus the unexpanded list for series masters and old one-off events.
+      const [inst, base] = await Promise.all([
+        listAll(cal.id, { singleEvents: 'true', orderBy: 'startTime', timeMin, timeMax }),
+        listAll(cal.id, { singleEvents: 'false', maxResults: '2500' }).catch(() => []),
+      ]);
+      const masters = new Map(base.filter((e) => e.recurrence).map((e) => [e.id, e]));
+      const windowStart = new Date(timeMin).getTime();
+      const old = settings.maxPast === '' ? base.filter((e) => !e.recurrence && !e.recurringEventId && e.start && startMs(e) < windowStart) : [];
+      const have = new Set(inst.map((e) => e.id));
+      for (const ev of [...inst, ...old.filter((e) => !have.has(e.id))]) {
+        if (ev.status === 'cancelled') continue;
+        const master = ev.recurringEventId ? masters.get(ev.recurringEventId) : null;
+        const m = master || ev;
+        const own = (m.extendedProperties && m.extendedProperties.private) || {};
+        const ro = !writableCal(cal) || m.eventType === 'birthday';
+        const priv = ro ? { ...own, ...(settings.local[cal.id + '|' + m.id] || {}) } : own;
+        const tagged = priv.cdTracked === '1' || re.test(ev.summary || '') || re.test(ev.description || '');
+        if (mode === 'tag' && !tagged) continue;
+        out.push({
+          ev, calId: cal.id, calName: cal.summary, priv, ro, masterId: m.id, style: parseStyle(priv.cdStyle),
+          recurrence: m.recurrence || [], originDate: master && master.start.date,
+          master: master && { summary: master.summary, description: master.description, location: master.location, start: master.start },
+        });
       }
-    }
+    }));
     // Locally created events stay until the server list includes them.
     for (const p of pendingAdds.splice(0)) {
       if (out.some((i) => i.ev.id === p.ev.id || i.ev.recurringEventId === p.ev.id)) continue;
@@ -264,6 +271,81 @@ function lookFor(item) {
 }
 const lookOff = (item) => settings.scenes === false || item.style.look === 'none' || item.style.scene === false;
 
+// ---------- markdown (descriptions) ----------
+function mdInline(src) {
+  const codes = [];
+  let s = esc(src).replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>')
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*(?!\s)(.+?)\*(?!\*)/g, '$1<em>$2</em>')
+    .replace(/~~(.+?)~~/g, '<del>$1</del>');
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
+}
+
+// Small, safe subset: everything is escaped first; only http(s) links are allowed.
+function markdown(text) {
+  let t = String(text || '').replace(/\r\n?/g, '\n');
+  if (/<(br|p|div|li|ul|ol|a|b|i|u|strong|em)\b/i.test(t)) { // Google Calendar's own editor stores HTML
+    t = t.replace(/<a\s[^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/gis, '[$2]($1)')
+      .replace(/<\s*br\s*\/?>/gi, '\n').replace(/<\/(p|div|ul|ol)>/gi, '\n').replace(/<li[^>]*>/gi, '- ')
+      .replace(/<(b|strong)>(.*?)<\/\1>/gis, '**$2**').replace(/<(i|em)>(.*?)<\/\1>/gis, '*$2*')
+      .replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+  }
+  const out = [];
+  let list = null, para = [], code = null;
+  const flush = () => { if (para.length) out.push('<p>' + para.map(mdInline).join('<br>') + '</p>'); para = []; };
+  const closeList = () => { if (list) { out.push(`</${list}>`); list = null; } };
+  for (const line of t.split('\n')) {
+    if (/^```/.test(line)) {
+      if (code) { out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`); code = null; } else { flush(); closeList(); code = []; }
+      continue;
+    }
+    if (code) { code.push(line); continue; }
+    let m;
+    if (!line.trim()) { flush(); closeList(); }
+    else if ((m = line.match(/^(#{1,4})\s+(.*)/))) { flush(); closeList(); out.push(`<h${m[1].length + 2}>${mdInline(m[2])}</h${m[1].length + 2}>`); }
+    else if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) { flush(); closeList(); out.push('<hr>'); }
+    else if ((m = line.match(/^\s*>\s?(.*)/))) { flush(); closeList(); out.push(`<blockquote>${mdInline(m[1])}</blockquote>`); }
+    else if ((m = line.match(/^\s*([-*+]|\d+[.)])\s+(.*)/))) {
+      flush();
+      const kind = /\d/.test(m[1]) ? 'ol' : 'ul';
+      if (list !== kind) { closeList(); out.push(`<${kind}>`); list = kind; }
+      out.push(`<li>${mdInline(m[2])}</li>`);
+    } else { closeList(); para.push(line); }
+  }
+  if (code) out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`);
+  flush(); closeList();
+  return out.join('');
+}
+
+// ---------- event details ----------
+let detailItem = null;
+function originLabel(item) {
+  const o = parseDate(originOf(item));
+  return hasRealYear(originOf(item)) ? originOf(item) : new Date(2000, o.m - 1, o.d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+function openDetail(item) {
+  detailItem = item;
+  const ev = item.ev, src = item.master || ev, st = item.style;
+  $('detTitle').textContent = (st.emoji ? st.emoji + ' ' : '') + (st.name || ev.summary || '(no title)');
+  const when = isAllDay(ev) ? (isAnniv(item) ? originLabel(item) : ev.start.date) : new Date(ev.start.dateTime).toLocaleString();
+  const rows = [['When', when], ['Calendar', item.calName]];
+  if (item.recurrence.length) rows.push(['Repeats', item.recurrence.join(', ').replace(/^RRULE:/, '')]);
+  if (src.location || ev.location) rows.push(['Where', src.location || ev.location]);
+  const f = format(item, Date.now());
+  rows.unshift(['Countdown', [f.text, f.sub].filter(Boolean).join(' — ').replace(/\n/g, ' · ')]);
+  $('detMeta').innerHTML = rows.map(([k, v]) => `<div><b>${esc(k)}</b> ${esc(v)}</div>`).join('');
+  const desc = ev.description || src.description || '';
+  $('detBody').innerHTML = desc ? markdown(desc) : '<em>No description.</em>';
+  $('detLink').hidden = !ev.htmlLink;
+  if (ev.htmlLink) $('detLink').href = ev.htmlLink;
+  $('detail').showModal();
+}
+$('detClose').onclick = () => $('detail').close();
+$('detEdit').onclick = () => { $('detail').close(); openEditor(detailItem); };
+
 // ---------- render ----------
 function setStatus(t) { $('status').textContent = t; }
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -305,7 +387,8 @@ function render() {
   else if (!token) setStatus(settings.clientId ? 'Sign in to see your countdowns.' : 'Open Settings and enter your Google OAuth client ID.');
   grid.innerHTML = list.map((item, idx) => {
     const st = item.style;
-    const when = isAllDay(item.ev) ? item.ev.start.date : new Date(item.ev.start.dateTime).toLocaleString();
+    // Anniversaries show their original date, not the nearest repeat.
+    const when = isAllDay(item.ev) ? (isAnniv(item) ? originLabel(item) : item.ev.start.date) : new Date(item.ev.start.dateTime).toLocaleString();
     return `<article class="card ${st.size || 'm'}" data-i="${idx}" style="--accent:${esc(st.color || '#4f46e5')}">
       <button class="edit" data-i="${idx}" title="Customize">✎</button>
       <div class="name">${esc(st.emoji ? st.emoji + ' ' : '')}${esc(st.name || item.ev.summary || '(no title)')}</div>
@@ -313,7 +396,12 @@ function render() {
       <div class="scene"></div><div class="big"></div><div class="dir"></div><div class="next"></div>
     </article>`;
   }).join('');
-  grid.onclick = (e) => { const b = e.target.closest('.edit'); if (b) openEditor(visible()[+b.dataset.i]); };
+  grid.onclick = (e) => {
+    const card = e.target.closest('.card');
+    if (!card) return;
+    const item = visible()[+card.dataset.i];
+    if (e.target.closest('.edit')) openEditor(item); else openDetail(item);
+  };
   grid.querySelectorAll('.card').forEach((el) => {
     const item = list[+el.dataset.i];
     const sc = el.querySelector('.scene');
@@ -352,25 +440,32 @@ let editing = null; // null while adding a new event
 const pendingAdds = [];
 const pad = (n) => String(n).padStart(2, '0');
 const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const writable = () => calendars.filter((c) => c.accessRole === 'owner' || c.accessRole === 'writer');
+const writable = () => calendars.filter(writableCal);
 
 function openEditor(item) {
   editing = item || null;
   const adding = !item;
+  const ro = !adding && item.ro; // e.g. the Birthdays calendar: styles are kept in this browser only
   const st = adding ? {} : item.style;
+  const src = adding ? {} : (item.master || item.ev);
   $('edTitle').textContent = adding ? 'New event' : (item.ev.summary || '(no title)');
   $('edSummary').value = adding ? '' : (item.ev.summary || '');
+  $('edDesc').value = adding ? '' : (src.description || item.ev.description || '');
   if (adding) { $('edDate').value = ymd(new Date()); $('edTime').value = ''; }
   else if (isAllDay(item.ev)) { $('edDate').value = item.originDate || item.ev.start.date; $('edTime').value = ''; }
   else { const d = new Date(item.ev.start.dateTime); $('edDate').value = ymd(d); $('edTime').value = `${pad(d.getHours())}:${pad(d.getMinutes())}`; }
-  $('edCalRow').hidden = $('edYearlyRow').hidden = !adding;
+  $('edYearlyRow').hidden = !adding;
+  const cals = writable();
+  $('edCal').innerHTML = cals.map((c) => `<option value="${esc(c.id)}">${esc(c.summary)}</option>`).join('');
   if (adding) {
-    const cals = writable();
-    $('edCal').innerHTML = cals.map((c) => `<option value="${esc(c.id)}">${esc(c.summary)}</option>`).join('');
     const pref = cals.find((c) => settings.calendars[c.id] === 'all') || cals.find((c) => /^countdown$/i.test(c.summary));
     if (pref) $('edCal').value = pref.id;
     $('edYearly').checked = false;
-  }
+  } else $('edCal').value = item.calId;
+  $('edCalRow').hidden = ro;
+  for (const id of ['edSummary', 'edDesc', 'edDate', 'edTime']) $(id).disabled = ro;
+  $('edRoNote').hidden = !ro;
+  $('edDelete').hidden = adding || ro;
   $('edName').value = st.name || '';
   $('edEmoji').value = st.emoji || '';
   $('edColor').value = st.color || '#4f46e5';
@@ -408,27 +503,53 @@ function whenBody(date, time, durationMs, clear = false) {
   };
 }
 
+// Writable calendars keep metadata on the event; read-only ones (Birthdays) keep it in this browser.
+async function writeMeta(item, priv) {
+  if (item.ro) {
+    const key = item.calId + '|' + item.masterId;
+    settings.local[key] = { ...(settings.local[key] || {}), ...priv };
+    saveSettings();
+    return;
+  }
+  await api(`/calendars/${encodeURIComponent(item.calId)}/events/${encodeURIComponent(item.masterId)}`, {
+    method: 'PATCH', body: JSON.stringify({ extendedProperties: { private: priv } }),
+  });
+}
+const showCalendar = (calId) => {
+  if (!settings.calendars[calId] || settings.calendars[calId] === 'off') { settings.calendars[calId] = 'tag'; saveSettings(); }
+};
+
 async function saveEvent(style, tracked) {
+  const priv = { cdStyle: JSON.stringify(style), cdTracked: tracked ? '1' : '0' };
+  if (editing && editing.ro) { await writeMeta(editing, priv); return; }
   const summary = $('edSummary').value.trim();
+  const desc = $('edDesc').value;
   const date = $('edDate').value, time = $('edTime').value;
   if (!summary || !date) throw new Error('Title and date are required.');
-  const priv = { cdStyle: JSON.stringify(style), cdTracked: tracked ? '1' : '0' };
   if (!editing) {
     const calId = $('edCal').value;
     const body = { summary, ...whenBody(date, time), extendedProperties: { private: priv } };
+    if (desc.trim()) body.description = desc;
     if ($('edYearly').checked) body.recurrence = ['RRULE:FREQ=YEARLY'];
     const created = await api(`/calendars/${encodeURIComponent(calId)}/events`, { method: 'POST', body: JSON.stringify(body) });
-    // Make sure the new event is visible under the calendar's display mode.
-    if (!settings.calendars[calId] || settings.calendars[calId] === 'off') { settings.calendars[calId] = 'tag'; saveSettings(); }
+    showCalendar(calId);
     // Keep it on screen even if the next list call lags behind the insert.
     const cal = calendars.find((c) => c.id === calId);
-    pendingAdds.push({ ev: created, calId, calName: cal ? cal.summary : '', priv, style, recurrence: created.recurrence, originDate: created.recurrence && created.start.date });
+    pendingAdds.push({ ev: created, calId, calName: cal ? cal.summary : '', priv, style, masterId: created.id, recurrence: created.recurrence || [], originDate: created.recurrence && created.start.date });
     return;
   }
   const ev = editing.ev;
-  const id = ev.recurringEventId || ev.id; // style/title/date live on the series
+  const id = editing.masterId; // style/title/date live on the series
+  let calId = editing.calId;
+  const newCal = $('edCal').value;
+  if (newCal && newCal !== calId) {
+    await api(`/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(id)}/move?destination=${encodeURIComponent(newCal)}`, { method: 'POST' });
+    calId = newCal;
+    showCalendar(calId);
+  }
   const body = { extendedProperties: { private: priv } };
   if (summary !== (ev.summary || '')) body.summary = summary;
+  if (desc !== ((editing.master || ev).description || '')) body.description = desc;
   const curDate = editing.originDate || (isAllDay(ev) ? ev.start.date : '');
   const d0 = isAllDay(ev) ? null : new Date(ev.start.dateTime);
   const curTime = d0 ? `${pad(d0.getHours())}:${pad(d0.getMinutes())}` : '';
@@ -436,15 +557,17 @@ async function saveEvent(style, tracked) {
     const dur = isAllDay(ev) ? 0 : new Date(ev.end.dateTime) - d0;
     Object.assign(body, whenBody(date, time, dur, true));
   }
-  await api(`/calendars/${encodeURIComponent(editing.calId)}/events/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
+  await api(`/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
 }
 
 $('edSave').onclick = async (e) => {
   e.preventDefault();
   const style = {
-    name: $('edName').value.trim(), emoji: $('edEmoji').value.trim(), color: $('edColor').value,
+    name: $('edName').value.trim(), emoji: $('edEmoji').value.trim(),
     format: $('edFormat').value, size: $('edSize').value, hidden: $('edHidden').checked,
   };
+  // Only pin a color once chosen; otherwise the generated accent applies.
+  if ((editing && editing.style.color) || $('edColor').value !== '#4f46e5') style.color = $('edColor').value;
   // Only pin the choice when it differs from the automatic default.
   const auto = editing ? autoAnniv(editing) : false;
   if ($('edLook').value !== 'auto') style.look = $('edLook').value;
@@ -457,13 +580,20 @@ $('edSave').onclick = async (e) => {
   } catch (err) { $('edError').textContent = err.message; }
 };
 $('edReset').onclick = async () => {
+  try { await writeMeta(editing, { cdStyle: '{}' }); $('editor').close(); load(); }
+  catch (err) { $('edError').textContent = err.message; }
+};
+$('edDelete').onclick = async () => {
+  const it = editing;
+  const series = it.ev.recurringEventId || it.recurrence.length;
+  const title = it.ev.summary || '(no title)';
+  if (!confirm(series ? `Delete "${title}" and ALL of its repeats from Google Calendar?` : `Delete "${title}" from Google Calendar?`)) return;
   try {
-    const id = editing.ev.recurringEventId || editing.ev.id;
-    await api(`/calendars/${encodeURIComponent(editing.calId)}/events/${encodeURIComponent(id)}`, {
-      method: 'PATCH', body: JSON.stringify({ extendedProperties: { private: { cdStyle: '{}' } } }),
-    });
-    $('editor').close(); load();
-  } catch (err) { setStatus(err.message); $('editor').close(); }
+    await api(`/calendars/${encodeURIComponent(it.calId)}/events/${encodeURIComponent(it.masterId)}`, { method: 'DELETE' });
+    for (let i = pendingAdds.length - 1; i >= 0; i--) if (pendingAdds[i].masterId === it.masterId) pendingAdds.splice(i, 1);
+    events = events.filter((i) => !(i.calId === it.calId && i.masterId === it.masterId));
+    $('editor').close(); render();
+  } catch (err) { $('edError').textContent = err.message; }
 };
 document.querySelector('#editorForm [value=cancel]').onclick = () => $('editor').close();
 

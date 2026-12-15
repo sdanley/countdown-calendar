@@ -22,7 +22,7 @@ dialog { background:var(--card); color:var(--text); border:1px solid #475569; bo
 dialog::backdrop { background:rgba(0,0,0,.6); }
 label { display:block; margin:.7rem 0; }
 label.row { display:flex; gap:.5rem; align-items:center; }
-input:not([type=checkbox]), select { width:100%; padding:.4rem; margin-top:.2rem; background:#0f172a; color:var(--text); border:1px solid #475569; border-radius:4px; }
+input:not([type=checkbox]), select, textarea { width:100%; padding:.4rem; margin-top:.2rem; background:#0f172a; color:var(--text); border:1px solid #475569; border-radius:4px; }
 input[type=color] { height:2.2rem; padding:0; }
 fieldset { border:1px solid #475569; border-radius:6px; }
 fieldset .cal { display:flex; justify-content:space-between; align-items:center; gap:.5rem; margin:.3rem 0; }
@@ -43,3 +43,11 @@ code { background:#0f172a; padding:0 .25rem; border-radius:3px; }
 .card > .edit { z-index:10; }
 .next { white-space:pre-line; }
 .error { color:#fca5a5; margin:.4rem 0; }
+textarea { width:100%; padding:.4rem; margin-top:.2rem; background:#0f172a; color:var(--text); border:1px solid #475569; border-radius:4px; font:inherit; resize:vertical; }
+.card { cursor:pointer; }
+button.danger { background:#7f1d1d; margin-right:auto; } button.danger:hover { background:#991b1b; }
+.meta div { margin:.2rem 0; color:var(--muted); } .meta b { color:var(--text); margin-right:.4rem; }
+.md { margin:.8rem 0; line-height:1.45; } .md p { margin:.5rem 0; } .md h3, .md h4, .md h5, .md h6 { margin:.8rem 0 .3rem; }
+.md blockquote { margin:.5rem 0; padding-left:.8rem; border-left:3px solid #475569; color:var(--muted); }
+.md pre { background:#0f172a; padding:.6rem; border-radius:6px; overflow:auto; } .md a, dialog menu a { color:#93c5fd; }
+dialog menu a { margin-right:auto; align-self:center; }
