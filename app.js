@@ -4,7 +4,7 @@ const SCOPES = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly h
 const API = 'https://www.googleapis.com/calendar/v3';
 const $ = (id) => document.getElementById(id);
 
-const defaults = { clientId: '', tag: 'countdown', calendars: {}, maxPast: '', maxFuture: 730 };
+const defaults = { clientId: '', tag: 'countdown', calendars: {}, maxPast: '', maxFuture: 730, scenes: true };
 let settings = { ...defaults, ...JSON.parse(localStorage.getItem('cd.settings') || '{}') };
 let token = null; // { value, expires }
 let tokenClient = null;
@@ -110,7 +110,8 @@ async function load() {
       const [calId, id] = key.split('|');
       try {
         const m = await api(`/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(id)}`);
-        masters.set(key, { priv: (m.extendedProperties && m.extendedProperties.private) || {}, start: m.start, recurrence: m.recurrence || [] });
+        masters.set(key, { priv: (m.extendedProperties && m.extendedProperties.private) || {}, start: m.start, recurrence: m.recurrence || [],
+          summary: m.summary, description: m.description, location: m.location });
       } catch { masters.set(key, { priv: {} }); }
     }));
     for (const i of out) {
@@ -119,6 +120,7 @@ async function load() {
         i.priv = { ...i.priv, ...mp.priv }; i.style = parseStyle(i.priv.cdStyle);
         i.originDate = mp.start && mp.start.date;
         i.recurrence = mp.recurrence;
+        i.master = { summary: mp.summary, description: mp.description, location: mp.location, start: mp.start };
       }
     }
     events = collapseRecurring(out);
@@ -211,6 +213,29 @@ function format(item, now) {
   return { text, past: ms < now };
 }
 
+// ---------- generated scene backgrounds ----------
+const SERIES_MONTH = { easter: 4 };
+const sceneCache = new Map();
+// Repeating events use the series master (never the occurrence) so the look is stable across repeats.
+function sceneInput(item) {
+  const series = item.priv && item.priv.cdSeries;
+  const seedText = item.style.sceneSeed || '';
+  if (series && !item.master) return { key: `series|${series}|${seedText}`, month: SERIES_MONTH[series] || 6, hour: null };
+  const src = item.master || { summary: item.ev.summary, description: item.ev.description, location: item.ev.location, start: item.ev.start };
+  const date = src.start.date || (src.start.dateTime || '').slice(0, 10);
+  const hour = src.start.dateTime ? new Date(src.start.dateTime).getHours() : null;
+  return {
+    key: [src.summary || '', src.description || '', date, src.location || '', seedText].join('|'),
+    month: +date.slice(5, 7) || 6, hour,
+  };
+}
+function sceneUrl(item) {
+  const { key, month, hour } = sceneInput(item);
+  const ck = `${key}#${month}#${hour}`;
+  if (!sceneCache.has(ck)) sceneCache.set(ck, 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(Scene.svg(key, { month, hour })));
+  return sceneCache.get(ck);
+}
+
 // ---------- render ----------
 function setStatus(t) { $('status').textContent = t; }
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -249,10 +274,17 @@ function render() {
       <button class="edit" data-i="${idx}" title="Customize">✎</button>
       <div class="name">${esc(st.emoji ? st.emoji + ' ' : '')}${esc(st.name || item.ev.summary || '(no title)')}</div>
       <div class="when">${esc(when)} · ${esc(item.calName)}</div>
-      <div class="big"></div><div class="dir"></div><div class="next"></div>
+      <div class="scene"></div><div class="big"></div><div class="dir"></div><div class="next"></div>
     </article>`;
   }).join('');
   grid.onclick = (e) => { const b = e.target.closest('.edit'); if (b) openEditor(visible()[+b.dataset.i]); };
+  if (settings.scenes !== false) {
+    grid.querySelectorAll('.card').forEach((el) => {
+      const item = list[+el.dataset.i];
+      if (item.style.scene === false) { el.querySelector('.scene').remove(); return; }
+      el.querySelector('.scene').style.backgroundImage = `url("${sceneUrl(item)}")`;
+    });
+  } else grid.querySelectorAll('.scene').forEach((el) => el.remove());
   renderedCount = list.length;
   tick();
 }
@@ -303,6 +335,8 @@ function openEditor(item) {
   $('edSize').value = st.size || 'm';
   $('edHidden').checked = !!st.hidden;
   $('edAnniv').checked = adding ? false : effAnniv(item);
+  $('edScene').checked = st.scene !== false;
+  $('edSceneSeed').value = st.sceneSeed || '';
   $('edReset').hidden = adding;
   if (adding) $('edTracked').checked = true;
   else {
@@ -363,6 +397,8 @@ $('edSave').onclick = async (e) => {
   };
   // Only pin the choice when it differs from the automatic default.
   const auto = editing ? autoAnniv(editing) : false;
+  if (!$('edScene').checked) style.scene = false;
+  if ($('edSceneSeed').value.trim()) style.sceneSeed = $('edSceneSeed').value.trim();
   if ($('edAnniv').checked !== auto) style.anniv = $('edAnniv').checked;
   try {
     await saveEvent(style, $('edTracked').checked);
@@ -499,6 +535,7 @@ function openSettings() {
   $('tag').value = settings.tag;
   $('maxPast').value = settings.maxPast;
   $('maxFuture').value = settings.maxFuture;
+  $('scenes').checked = settings.scenes !== false;
   const list = $('calList');
   if (calendars.length) {
     list.innerHTML = calendars.map((c) => `<div class="cal"><span>${esc(c.summary)}</span>
@@ -517,6 +554,7 @@ $('saveSettings').onclick = (e) => {
   settings.tag = $('tag').value.trim().replace(/^#/, '') || 'countdown';
   settings.maxPast = $('maxPast').value;
   settings.maxFuture = +$('maxFuture').value || 730;
+  settings.scenes = $('scenes').checked;
   document.querySelectorAll('#calList select').forEach((s) => { settings.calendars[s.dataset.id] = s.value; });
   saveSettings();
   $('settings').close();
