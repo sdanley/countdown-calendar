@@ -4,7 +4,7 @@ const SCOPES = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly h
 const API = 'https://www.googleapis.com/calendar/v3';
 const $ = (id) => document.getElementById(id);
 
-const defaults = { clientId: '', tag: 'countdown', calendars: {}, maxPast: '', maxFuture: 730, local: {}, scenes: true, order: 'soonest', sinceWindow: 14 };
+const defaults = { clientId: '', tag: 'countdown', calendars: {}, maxPast: '', maxFuture: 730, local: {}, scenes: true, order: 'soonest', sinceWindow: 14, size: 'auto' };
 let settings = { ...defaults, ...JSON.parse(localStorage.getItem('cd.settings') || '{}') };
 settings.local = settings.local || {};
 let token = null; // { value, expires }
@@ -380,6 +380,15 @@ function visible() {
     });
 }
 
+const sizeOf = (st) => (settings.size !== 'auto' && settings.size) || st.size || 'm';
+function markSizes() { for (const b of $('sizes').children) b.classList.toggle('on', b.dataset.s === (settings.size || 'auto')); }
+$('sizes').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  settings.size = b.dataset.s; saveSettings(); markSizes(); render();
+};
+markSizes();
+
 function render() {
   const grid = $('grid');
   const list = visible();
@@ -389,7 +398,7 @@ function render() {
     const st = item.style;
     // Anniversaries show their original date, not the nearest repeat.
     const when = isAllDay(item.ev) ? (isAnniv(item) ? originLabel(item) : item.ev.start.date) : new Date(item.ev.start.dateTime).toLocaleString();
-    return `<article class="card ${st.size || 'm'}" data-i="${idx}" style="--accent:${esc(st.color || '#4f46e5')}">
+    return `<article class="card ${sizeOf(st)}" data-i="${idx}" style="--accent:${esc(st.color || '#4f46e5')}">
       <button class="edit" data-i="${idx}" title="Customize">✎</button>
       <div class="name">${esc(st.emoji ? st.emoji + ' ' : '')}${esc(st.name || item.ev.summary || '(no title)')}</div>
       <div class="when">${esc(when)} · ${esc(item.calName)}</div>

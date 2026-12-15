@@ -51,3 +51,4 @@ button.danger { background:#7f1d1d; margin-right:auto; } button.danger:hover { b
 .md blockquote { margin:.5rem 0; padding-left:.8rem; border-left:3px solid #475569; color:var(--muted); }
 .md pre { background:#0f172a; padding:.6rem; border-radius:6px; overflow:auto; } .md a, dialog menu a { color:#93c5fd; }
 dialog menu a { margin-right:auto; align-self:center; }
+.seg { display:inline-flex; } .seg button { border-radius:0; padding:.35rem .6rem; } .seg button:first-child { border-radius:6px 0 0 6px; } .seg button:last-child { border-radius:0 6px 6px 0; } .seg button.on { background:var(--accent, #4f46e5); outline:2px solid #fff3; }
