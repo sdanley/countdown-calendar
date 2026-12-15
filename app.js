@@ -4,7 +4,7 @@ const SCOPES = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly h
 const API = 'https://www.googleapis.com/calendar/v3';
 const $ = (id) => document.getElementById(id);
 
-const defaults = { clientId: '', tag: 'countdown', calendars: {}, maxPast: '', maxFuture: 730, scenes: true };
+const defaults = { clientId: '', tag: 'countdown', calendars: {}, maxPast: '', maxFuture: 730, scenes: true, order: 'soonest' };
 let settings = { ...defaults, ...JSON.parse(localStorage.getItem('cd.settings') || '{}') };
 let token = null; // { value, expires }
 let tokenClient = null;
@@ -251,16 +251,24 @@ function expired(item) {
 }
 
 // Anniversaries sort by their next occurrence.
-const sortMs = (i) => (isAnniv(i) ? nextAnniv(originOf(i)) : startMs(i.ev));
+function sortInfo(i) {
+  const ms = startMs(i.ev);
+  if (isAnniv(i)) {
+    const o = parseDate(originOf(i));
+    if (new Date(o.y, o.m - 1, o.d).getTime() <= Date.now()) return { ms: nextAnniv(originOf(i)), upcoming: true };
+  }
+  // All-day events happening today still count as upcoming.
+  return { ms, upcoming: isAllDay(i.ev) ? dayDiff(ms) >= 0 : ms >= Date.now() };
+}
 
 function visible() {
   return events
     .filter((i) => !i.style.hidden && !expired(i))
     .sort((a, b) => {
-      const ka = sortMs(a), kb = sortMs(b);
-      const na = ka >= Date.now(), nb = kb >= Date.now();
-      if (na !== nb) return na ? -1 : 1;
-      return na ? ka - kb : kb - ka;
+      const A = sortInfo(a), B = sortInfo(b);
+      if (settings.order === 'date') return A.ms - B.ms;
+      if (A.upcoming !== B.upcoming) return A.upcoming ? -1 : 1;
+      return A.upcoming ? A.ms - B.ms : B.ms - A.ms;
     });
 }
 
@@ -544,6 +552,7 @@ function openSettings() {
   $('maxPast').value = settings.maxPast;
   $('maxFuture').value = settings.maxFuture;
   $('scenes').checked = settings.scenes !== false;
+  $('order').value = settings.order || 'soonest';
   const list = $('calList');
   if (calendars.length) {
     list.innerHTML = calendars.map((c) => `<div class="cal"><span>${esc(c.summary)}</span>
@@ -563,6 +572,7 @@ $('saveSettings').onclick = (e) => {
   settings.maxPast = $('maxPast').value;
   settings.maxFuture = +$('maxFuture').value || 730;
   settings.scenes = $('scenes').checked;
+  settings.order = $('order').value;
   document.querySelectorAll('#calList select').forEach((s) => { settings.calendars[s.dataset.id] = s.value; });
   saveSettings();
   $('settings').close();

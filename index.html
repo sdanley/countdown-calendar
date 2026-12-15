@@ -39,6 +39,12 @@
       <div id="calList"><em>Sign in to load calendars.</em></div>
       <small><b>Show all</b>: every event in that calendar. <b>Tag only</b>: only tagged events from that calendar.</small>
     </fieldset>
+    <label>Order
+      <select id="order">
+        <option value="soonest">Soonest first, then past (most recent first)</option>
+        <option value="date">By date, oldest to newest</option>
+      </select>
+    </label>
     <label class="row"><input id="scenes" type="checkbox"> Generated card looks (backgrounds, patterns, borders)</label>
     <label>Hide events older than (days, blank = never)
       <input id="maxPast" type="number" min="0">
