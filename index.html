@@ -39,7 +39,7 @@
       <div id="calList"><em>Sign in to load calendars.</em></div>
       <small><b>Show all</b>: every event in that calendar. <b>Tag only</b>: only tagged events from that calendar.</small>
     </fieldset>
-    <label class="row"><input id="scenes" type="checkbox"> Generated scene backgrounds on cards</label>
+    <label class="row"><input id="scenes" type="checkbox"> Generated card looks (backgrounds, patterns, borders)</label>
     <label>Hide events older than (days, blank = never)
       <input id="maxPast" type="number" min="0">
     </label>
@@ -77,8 +77,16 @@
     </label>
     <label class="row"><input id="edTracked" type="checkbox"> Tracked (adds the tag to this event)</label>
     <label class="row"><input id="edAnniv" type="checkbox"> Anniversary: show days since, plus days until the next one</label>
-    <label class="row"><input id="edScene" type="checkbox"> Generated scene background</label>
-    <label>Scene variation (optional text, changes the look)<input id="edSceneSeed"></label>
+    <label>Card look
+      <select id="edLook">
+        <option value="auto">Auto (generated from title/date/details)</option>
+        <option value="scene">Landscape</option>
+        <option value="pattern">Pattern</option>
+        <option value="gradient">Gradient</option>
+        <option value="none">Plain</option>
+      </select>
+    </label>
+    <label>Look variation (optional text, changes the generated look)<input id="edSceneSeed"></label>
     <label class="row"><input id="edHidden" type="checkbox"> Hide this event</label>
     <menu>
       <button value="cancel">Cancel</button>

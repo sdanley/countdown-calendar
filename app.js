@@ -229,12 +229,14 @@ function sceneInput(item) {
     month: +date.slice(5, 7) || 6, hour,
   };
 }
-function sceneUrl(item) {
+function lookFor(item) {
   const { key, month, hour } = sceneInput(item);
-  const ck = `${key}#${month}#${hour}`;
-  if (!sceneCache.has(ck)) sceneCache.set(ck, 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(Scene.svg(key, { month, hour })));
+  const kind = ['scene', 'pattern', 'gradient'].includes(item.style.look) ? item.style.look : undefined;
+  const ck = `${key}#${month}#${hour}#${kind}`;
+  if (!sceneCache.has(ck)) sceneCache.set(ck, Scene.look(key, { month, hour, kind }));
   return sceneCache.get(ck);
 }
+const lookOff = (item) => settings.scenes === false || item.style.look === 'none' || item.style.scene === false;
 
 // ---------- render ----------
 function setStatus(t) { $('status').textContent = t; }
@@ -278,13 +280,19 @@ function render() {
     </article>`;
   }).join('');
   grid.onclick = (e) => { const b = e.target.closest('.edit'); if (b) openEditor(visible()[+b.dataset.i]); };
-  if (settings.scenes !== false) {
-    grid.querySelectorAll('.card').forEach((el) => {
-      const item = list[+el.dataset.i];
-      if (item.style.scene === false) { el.querySelector('.scene').remove(); return; }
-      el.querySelector('.scene').style.backgroundImage = `url("${sceneUrl(item)}")`;
-    });
-  } else grid.querySelectorAll('.scene').forEach((el) => el.remove());
+  grid.querySelectorAll('.card').forEach((el) => {
+    const item = list[+el.dataset.i];
+    const sc = el.querySelector('.scene');
+    if (lookOff(item)) { sc.remove(); return; }
+    const lk = lookFor(item);
+    Object.assign(sc.style, { backgroundColor: lk.bgColor, backgroundImage: lk.image, backgroundSize: lk.size, backgroundRepeat: lk.repeat });
+    if (!item.style.color) el.style.setProperty('--accent', lk.accent);
+    el.style.setProperty('--bw', lk.borderWidth + 'px');
+    el.style.setProperty('--edge', lk.edge);
+    el.style.setProperty('--bs', lk.edgeStyle);
+    el.style.setProperty('--ew', (lk.edgeStyle === 'double' ? 3 : 1) + 'px');
+    el.style.borderRadius = lk.radius + 'px';
+  });
   renderedCount = list.length;
   tick();
 }
@@ -335,7 +343,7 @@ function openEditor(item) {
   $('edSize').value = st.size || 'm';
   $('edHidden').checked = !!st.hidden;
   $('edAnniv').checked = adding ? false : effAnniv(item);
-  $('edScene').checked = st.scene !== false;
+  $('edLook').value = st.scene === false ? 'none' : (st.look || 'auto');
   $('edSceneSeed').value = st.sceneSeed || '';
   $('edReset').hidden = adding;
   if (adding) $('edTracked').checked = true;
@@ -397,7 +405,7 @@ $('edSave').onclick = async (e) => {
   };
   // Only pin the choice when it differs from the automatic default.
   const auto = editing ? autoAnniv(editing) : false;
-  if (!$('edScene').checked) style.scene = false;
+  if ($('edLook').value !== 'auto') style.look = $('edLook').value;
   if ($('edSceneSeed').value.trim()) style.sceneSeed = $('edSceneSeed').value.trim();
   if ($('edAnniv').checked !== auto) style.anniv = $('edAnniv').checked;
   try {

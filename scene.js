@@ -100,5 +100,41 @@
     return out + '</svg>';
   }
 
-  window.Scene = { svg, hash };
+  const PATTERNS = {
+    dots: '<circle cx="9" cy="9" r="3"/><circle cx="27" cy="27" r="3"/>',
+    stripes: '<path d="M-4 36L36 -4M0 40L40 0M-8 32L32 -8" stroke-width="5" fill="none"/>',
+    grid: '<path d="M0 0H36V36" stroke-width="2" fill="none"/>',
+    diamonds: '<path d="M18 3L33 18L18 33L3 18Z" stroke-width="2" fill="none"/>',
+    waves: '<path d="M0 18Q9 6 18 18T36 18" stroke-width="3" fill="none"/>',
+    triangles: '<path d="M18 6L30 28H6Z"/>',
+  };
+  const BORDERS = ['solid', 'solid', 'dashed', 'double'];
+
+  // Seeded card look: scene, pattern or gradient background plus accent and border traits.
+  // opts: { month, hour, kind } where kind forces 'scene' | 'pattern' | 'gradient'.
+  function look(key, opts = {}) {
+    const r = prng(hash(key + '#look'));
+    const kr = r();
+    const kind = opts.kind || (kr < 0.4 ? 'scene' : kr < 0.7 ? 'pattern' : 'gradient');
+    const h = Math.floor(r() * 360), h2 = (h + 30 + Math.floor(r() * 60)) % 360;
+    const out = {
+      kind, accent: `hsl(${h} 70% 62%)`, borderWidth: 3 + Math.floor(r() * 6),
+      radius: 6 + Math.floor(r() * 12), edge: `hsl(${h} 45% 45%)`, edgeStyle: BORDERS[Math.floor(r() * BORDERS.length)],
+      bgColor: `hsl(${h} 38% 20%)`, size: 'cover', repeat: 'no-repeat',
+    };
+    if (kind === 'scene') {
+      out.image = `url("data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg(key, opts))}")`;
+    } else if (kind === 'pattern') {
+      const names = Object.keys(PATTERNS), name = names[Math.floor(r() * names.length)];
+      const ink = `hsl(${h2} 45% 40% / .55)`;
+      const tile = `<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36"><g fill="${ink}" stroke="${ink}">${PATTERNS[name]}</g></svg>`;
+      out.image = `url("data:image/svg+xml;charset=utf-8,${encodeURIComponent(tile)}")`;
+      out.size = '36px 36px'; out.repeat = 'repeat';
+    } else {
+      out.image = `linear-gradient(${Math.floor(r() * 360)}deg, hsl(${h} 55% 32%), hsl(${h2} 60% 22%))`;
+    }
+    return out;
+  }
+
+  window.Scene = { svg, look, hash };
 })();

@@ -8,14 +8,14 @@ button:hover { background:#475569; }
 main { padding:0 1.5rem 2rem; }
 .status { color:var(--muted); }
 .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(240px,1fr)); gap:1rem; align-items:start; }
-.card { position:relative; overflow:hidden; background:var(--card); border-left:6px solid var(--accent, #4f46e5); border-radius:10px; padding:1rem; position:relative; }
+.card { position:relative; overflow:hidden; background:var(--card); border:var(--ew,0) var(--bs,solid) var(--edge,transparent); border-left:var(--bw,6px) solid var(--accent, #4f46e5); border-radius:10px; padding:1rem; position:relative; }
 .card.s { padding:.6rem 1rem; } .card.s .big { font-size:1.4rem; }
 .card.l { grid-column:span 2; } .card.l .big { font-size:3.2rem; }
 .card .name { font-weight:600; }
 .card .when { color:var(--muted); font-size:.8rem; margin-top:.2rem; }
 .big { font-size:2.2rem; font-weight:700; margin:.5rem 0 .1rem; font-variant-numeric:tabular-nums; color:var(--accent, #4f46e5); filter:brightness(1.4); }
 .dir { color:var(--muted); font-size:.85rem; }
-.card .edit { position:absolute; top:.5rem; right:.5rem; padding:.2rem .5rem; background:transparent; opacity:.5; }
+.card .edit { position:absolute; top:.5rem; right:.5rem; padding:.2rem .5rem; background:rgba(15,23,42,.55); opacity:.7; }
 .card .edit:hover { opacity:1; }
 .card.past .dir::before { content:"since"; } .card.future .dir::before { content:"until"; }
 dialog { background:var(--card); color:var(--text); border:1px solid #475569; border-radius:10px; width:min(480px,92vw); }
@@ -40,3 +40,4 @@ code { background:#0f172a; padding:0 .25rem; border-radius:3px; }
 .card.past .scene { filter:saturate(.5); }
 .card > *:not(.scene) { text-shadow:0 1px 3px rgba(0,0,0,.75); }
 .card > .big { text-shadow:none; }
+.card > .edit { z-index:10; }
