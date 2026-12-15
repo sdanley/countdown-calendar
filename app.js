@@ -34,7 +34,7 @@ function initAuth() {
 }
 
 function onSignedIn() {
-  $('signin').hidden = true; $('signout').hidden = false; $('refresh').hidden = false; $('addBtn').hidden = false;
+  $('signin').hidden = true; $('signout').hidden = false; $('refresh').hidden = false; $('addBtn').hidden = false; $('holBtn').hidden = false;
   load();
 }
 
@@ -47,7 +47,7 @@ $('signout').onclick = () => {
   if (token) google.accounts.oauth2.revoke(token.value);
   token = null; events = [];
   sessionStorage.removeItem('cd.token'); localStorage.removeItem('cd.signedIn');
-  $('signin').hidden = false; $('signout').hidden = true; $('refresh').hidden = true; $('addBtn').hidden = true;
+  $('signin').hidden = false; $('signout').hidden = true; $('refresh').hidden = true; $('addBtn').hidden = true; $('holBtn').hidden = true;
   render();
 };
 $('refresh').onclick = load;
@@ -133,7 +133,8 @@ function parseStyle(s) { try { return s ? JSON.parse(s) : {}; } catch { return {
 function collapseRecurring(list) {
   const best = new Map(); const rest = [];
   for (const item of list) {
-    const key = item.ev.recurringEventId && item.calId + '|' + item.ev.recurringEventId;
+    const series = item.priv && item.priv.cdSeries;
+    const key = item.ev.recurringEventId ? item.calId + '|' + item.ev.recurringEventId : series && item.calId + '|s:' + series;
     if (!key) { rest.push(item); continue; }
     const cur = best.get(key);
     if (!cur || Math.abs(startMs(item.ev) - Date.now()) < Math.abs(startMs(cur.ev) - Date.now())) best.set(key, item);
@@ -378,6 +379,118 @@ $('edReset').onclick = async () => {
   } catch (err) { setStatus(err.message); $('editor').close(); }
 };
 document.querySelector('#editorForm [value=cancel]').onclick = () => $('editor').close();
+
+// ---------- US holidays ----------
+const HOLIDAYS = [
+  { n: "New Year's Day", e: '🎆', m: 1, d: 1, keys: ['newyearsday', 'newyear'] },
+  { n: 'Martin Luther King Jr. Day', e: '✊', m: 1, nth: 3, dow: 1, keys: ['martinlutherking', 'mlkday'] },
+  { n: "Valentine's Day", e: '💘', m: 2, d: 14, keys: ['valentine'] },
+  { n: "Presidents' Day", e: '🇺🇸', m: 2, nth: 3, dow: 1, keys: ['presidentsday', 'washingtonsbirthday'] },
+  { n: "St. Patrick's Day", e: '☘️', m: 3, d: 17, keys: ['stpatrick', 'saintpatrick'] },
+  { n: 'Easter', e: '🐣', easter: true, keys: ['easter'] },
+  { n: "Mother's Day", e: '💐', m: 5, nth: 2, dow: 0, keys: ['mothersday'] },
+  { n: 'Memorial Day', e: '🎖️', m: 5, nth: -1, dow: 1, keys: ['memorialday'] },
+  { n: "Father's Day", e: '👔', m: 6, nth: 3, dow: 0, keys: ['fathersday'] },
+  { n: 'Juneteenth', e: '🎗️', m: 6, d: 19, keys: ['juneteenth'] },
+  { n: 'Independence Day', e: '🎇', m: 7, d: 4, keys: ['independenceday', 'fourthofjuly', 'july4'] },
+  { n: 'Labor Day', e: '🛠️', m: 9, nth: 1, dow: 1, keys: ['laborday'] },
+  { n: 'Halloween', e: '🎃', m: 10, d: 31, keys: ['halloween'] },
+  { n: 'Columbus Day', e: '⛵', m: 10, nth: 2, dow: 1, keys: ['columbusday', 'indigenouspeoples'] },
+  { n: 'Veterans Day', e: '🎖️', m: 11, d: 11, keys: ['veteransday'] },
+  { n: 'Thanksgiving', e: '🦃', m: 11, nth: 4, dow: 4, keys: ['thanksgiving'] },
+  { n: 'Christmas Eve', e: '🎄', m: 12, d: 24, keys: ['christmaseve'] },
+  { n: 'Christmas Day', e: '🎄', m: 12, d: 25, keys: ['christmasday', 'christmas'] },
+  { n: "New Year's Eve", e: '🥂', m: 12, d: 31, keys: ['newyearseve'] },
+];
+const DOW = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+const norm = (t) => String(t).toLowerCase().replace(/[^a-z0-9]/g, '');
+
+function easterDate(y) { // anonymous Gregorian algorithm
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4;
+  const f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const mo = Math.floor((h + l - 7 * m + 114) / 31), day = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(y, mo - 1, day);
+}
+function holidayDate(h, y) {
+  if (h.easter) return easterDate(y);
+  if (h.d) return new Date(y, h.m - 1, h.d);
+  if (h.nth > 0) {
+    const off = (h.dow - new Date(y, h.m - 1, 1).getDay() + 7) % 7;
+    return new Date(y, h.m - 1, 1 + off + (h.nth - 1) * 7);
+  }
+  const last = new Date(y, h.m, 0);
+  return new Date(y, h.m - 1, last.getDate() - ((last.getDay() - h.dow + 7) % 7));
+}
+function nextHolidayDate(h) {
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  let d = holidayDate(h, t.getFullYear());
+  if (d < t) d = holidayDate(h, t.getFullYear() + 1);
+  return d;
+}
+const holidayPresent = (h, titles) => titles.some((t) => h.keys.some((k) => t === k || (k.length >= 8 && t.includes(k))));
+
+async function holidayTitles(calId) {
+  const titles = events.map((i) => norm(i.ev.summary || ''));
+  try {
+    const qs = new URLSearchParams({ maxResults: '2500', singleEvents: 'false', timeMin: new Date(Date.now() - 400 * 864e5).toISOString() });
+    const data = await api(`/calendars/${encodeURIComponent(calId)}/events?${qs}`);
+    for (const ev of data.items || []) titles.push(norm(ev.summary || ''));
+  } catch { /* fall back to what is on the page */ }
+  return titles;
+}
+
+async function refreshHolidayList() {
+  const titles = await holidayTitles($('holCal').value);
+  $('holList').innerHTML = HOLIDAYS.map((h, i) => {
+    const have = holidayPresent(h, titles);
+    return `<label class="row ${have ? 'have' : ''}"><input type="checkbox" data-i="${i}" ${have ? 'disabled' : ''}> ${esc(h.e)} ${esc(h.n)}${have ? ' ✓' : ''}</label>`;
+  }).join('');
+}
+
+$('holBtn').onclick = async () => {
+  const cals = writable();
+  $('holCal').innerHTML = cals.map((c) => `<option value="${esc(c.id)}">${esc(c.summary)}</option>`).join('');
+  const pref = cals.find((c) => settings.calendars[c.id] === 'all') || cals.find((c) => /^countdown$/i.test(c.summary));
+  if (pref) $('holCal').value = pref.id;
+  $('holList').innerHTML = '<em>Checking calendar…</em>';
+  $('holidays').showModal();
+  refreshHolidayList();
+};
+$('holCal').onchange = refreshHolidayList;
+$('holCancel').onclick = () => $('holidays').close();
+$('holAdd').onclick = async (e) => {
+  e.preventDefault();
+  const calId = $('holCal').value;
+  const picked = [...document.querySelectorAll('#holList input:checked')].map((c) => HOLIDAYS[+c.dataset.i]);
+  if (!picked.length) { $('holidays').close(); return; }
+  const make = (h, date, recurrence) => {
+    const body = {
+      summary: h.n, ...whenBody(ymd(date), ''),
+      extendedProperties: { private: { cdStyle: JSON.stringify({ emoji: h.e, anniv: false }), cdTracked: '1', ...(h.easter ? { cdSeries: 'easter' } : {}) } },
+    };
+    if (recurrence) body.recurrence = [recurrence];
+    return api(`/calendars/${encodeURIComponent(calId)}/events`, { method: 'POST', body: JSON.stringify(body) });
+  };
+  try {
+    setStatus('Adding holidays…');
+    const jobs = [];
+    for (const h of picked) {
+      const first = nextHolidayDate(h);
+      if (h.easter) {
+        for (let y = first.getFullYear(); y < first.getFullYear() + 5; y++) jobs.push(make(h, easterDate(y)));
+      } else {
+        const rule = h.d ? 'RRULE:FREQ=YEARLY'
+          : `RRULE:FREQ=YEARLY;BYMONTH=${h.m};BYDAY=${h.nth}${DOW[h.dow]}`;
+        jobs.push(make(h, first, rule));
+      }
+    }
+    await Promise.all(jobs);
+    if (!settings.calendars[calId] || settings.calendars[calId] === 'off') { settings.calendars[calId] = 'tag'; saveSettings(); }
+    $('holidays').close(); load();
+  } catch (err) { setStatus(err.message); $('holidays').close(); }
+};
 
 // ---------- settings ----------
 $('settingsBtn').onclick = openSettings;

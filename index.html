@@ -11,6 +11,7 @@
   <h1>⏳ Countdown Calendar</h1>
   <div class="actions">
     <button id="addBtn" hidden>+ Add</button>
+    <button id="holBtn" hidden>🎉 Holidays</button>
     <button id="refresh" hidden>Refresh</button>
     <button id="settingsBtn">Settings</button>
     <button id="signin">Sign in with Google</button>
@@ -80,6 +81,19 @@
       <button value="cancel">Cancel</button>
       <button value="reset" id="edReset" type="button">Reset</button>
       <button value="save" id="edSave">Save</button>
+    </menu>
+  </form>
+</dialog>
+
+<dialog id="holidays">
+  <form method="dialog" id="holForm">
+    <h2>Add US holidays</h2>
+    <label>Add to calendar <select id="holCal"></select></label>
+    <div id="holList"></div>
+    <small>Holidays already in the calendar (or shown on the page) are marked and skipped. Floating dates (e.g. Thanksgiving) repeat yearly by rule; Easter is added for the next 5 years.</small>
+    <menu>
+      <button value="cancel" id="holCancel">Close</button>
+      <button value="add" id="holAdd">Add selected</button>
     </menu>
   </form>
 </dialog>

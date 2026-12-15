@@ -31,3 +31,5 @@ menu { display:flex; justify-content:flex-end; gap:.5rem; padding:0; }
 small { color:var(--muted); display:block; }
 code { background:#0f172a; padding:0 .25rem; border-radius:3px; }
 .next { color:var(--muted); font-size:.9rem; margin-top:.2rem; }
+#holList { display:grid; grid-template-columns:1fr 1fr; gap:.1rem .8rem; margin:.5rem 0; }
+#holList label { margin:.2rem 0; } #holList .have { color:var(--muted); }
