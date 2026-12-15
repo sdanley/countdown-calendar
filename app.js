@@ -105,7 +105,7 @@ async function load() {
     const out = [];
     await Promise.all(calendars.map(async (cal) => {
       const mode = settings.calendars[cal.id] || 'off';
-      if (mode === 'off') return;
+      if (mode === 'off' || mode === 'hide') return;
       // Window of expanded instances, plus the unexpanded list for series masters and old one-off events.
       const [inst, base] = await Promise.all([
         listAll(cal.id, { singleEvents: 'true', orderBy: 'startTime', timeMin, timeMax }),
@@ -369,9 +369,18 @@ function sortInfo(i) {
   return { ms, upcoming: isAllDay(i.ev) ? dayDiff(ms) >= 0 : ms >= Date.now() };
 }
 
+let searchText = '';
+function matchesSearch(i) {
+  if (!searchText) return true;
+  const src = i.master || i.ev;
+  const hay = [i.style.name, i.ev.summary, src.description, src.location, i.calName].join(' ').toLowerCase();
+  return searchText.split(/\s+/).every((w) => hay.includes(w));
+}
+$('search').oninput = (e) => { searchText = e.target.value.trim().toLowerCase(); render(); };
+
 function visible() {
   return events
-    .filter((i) => !i.style.hidden && !expired(i))
+    .filter((i) => !i.style.hidden && !expired(i) && matchesSearch(i))
     .sort((a, b) => {
       const A = sortInfo(a), B = sortInfo(b);
       if (settings.order === 'date') return A.ms - B.ms;
@@ -389,6 +398,15 @@ $('sizes').onclick = (e) => {
 };
 markSizes();
 
+async function cycleSize(item) {
+  const next = { s: 'm', m: 'l', l: 's' }[item.style.size || 'm'];
+  item.style = { ...item.style, size: next };
+  const priv = { ...(item.priv || {}), cdStyle: JSON.stringify(item.style), cdTracked: (item.priv || {}).cdTracked || '0' };
+  item.priv = priv;
+  render();
+  try { await writeMeta(item, priv); } catch (err) { setStatus(err.message); }
+}
+
 function render() {
   const grid = $('grid');
   const list = visible();
@@ -398,8 +416,9 @@ function render() {
     const st = item.style;
     // Anniversaries show their original date, not the nearest repeat.
     const when = isAllDay(item.ev) ? (isAnniv(item) ? originLabel(item) : item.ev.start.date) : new Date(item.ev.start.dateTime).toLocaleString();
-    return `<article class="card ${sizeOf(st)}" data-i="${idx}" style="--accent:${esc(st.color || '#4f46e5')}">
-      <button class="edit" data-i="${idx}" title="Customize">✎</button>
+    return `<article class="card ${sizeOf(st)}" data-i="${idx}" tabindex="0" role="button" aria-label="${esc(st.name || item.ev.summary || 'event')}" style="--accent:${esc(st.color || '#4f46e5')}">
+      <button class="edit" data-i="${idx}" title="Customize" aria-label="Customize">✎</button>
+      ${settings.size === 'auto' ? `<button class="grab" data-i="${idx}" title="Resize card (S → M → L)" aria-label="Resize card">⤡</button>` : ''}
       <div class="name">${esc(st.emoji ? st.emoji + ' ' : '')}${esc(st.name || item.ev.summary || '(no title)')}</div>
       <div class="when">${esc(when)} · ${esc(item.calName)}</div>
       <div class="scene"></div><div class="big"></div><div class="dir"></div><div class="next"></div>
@@ -409,7 +428,18 @@ function render() {
     const card = e.target.closest('.card');
     if (!card) return;
     const item = visible()[+card.dataset.i];
-    if (e.target.closest('.edit')) openEditor(item); else openDetail(item);
+    if (e.target.closest('.edit')) openEditor(item);
+    else if (e.target.closest('.grab')) cycleSize(item);
+    else openDetail(item);
+  };
+  grid.onkeydown = (e) => {
+    const card = e.target.closest('.card');
+    if (!card || e.target !== card) return;
+    const item = visible()[+card.dataset.i];
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(item); }
+    else if (e.key === 'e') openEditor(item);
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); (card.nextElementSibling || card).focus(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); (card.previousElementSibling || card).focus(); }
   };
   grid.querySelectorAll('.card').forEach((el) => {
     const item = list[+el.dataset.i];
@@ -449,7 +479,7 @@ let editing = null; // null while adding a new event
 const pendingAdds = [];
 const pad = (n) => String(n).padStart(2, '0');
 const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const writable = () => calendars.filter(writableCal);
+const writable = () => calendars.filter((c) => writableCal(c) && settings.calendars[c.id] !== 'hide');
 
 function openEditor(item) {
   editing = item || null;
@@ -733,8 +763,8 @@ function openSettings() {
   const list = $('calList');
   if (calendars.length) {
     list.innerHTML = calendars.map((c) => `<div class="cal"><span>${esc(c.summary)}</span>
-      <select data-id="${esc(c.id)}">${['off', 'tag', 'all'].map((m) =>
-        `<option value="${m}" ${settings.calendars[c.id] === m ? 'selected' : ''}>${{ off: 'Off', tag: 'Tag only', all: 'Show all' }[m]}</option>`).join('')}
+      <select data-id="${esc(c.id)}">${['off', 'tag', 'all', 'hide'].map((m) =>
+        `<option value="${m}" ${settings.calendars[c.id] === m ? 'selected' : ''}>${{ off: 'Off', tag: 'Tag only', all: 'Show all', hide: 'Hide (also from editor)' }[m]}</option>`).join('')}
       </select></div>`).join('');
   }
   $('settings').showModal();
@@ -756,6 +786,44 @@ $('saveSettings').onclick = (e) => {
   $('settings').close();
   if (idChanged) { tokenClient = null; initAuth(); }
   if (token) load(); else render();
+};
+
+// ---------- export / import ----------
+$('exportBtn').onclick = () => {
+  const data = { app: 'countdown-calendar', version: 1, settings };
+  if ($('exportCards').checked) {
+    data.cards = events.filter((i) => i.priv && (i.priv.cdStyle || i.priv.cdTracked)).map((i) => ({
+      calId: i.calId, calName: i.calName, id: i.masterId, title: (i.master || i.ev).summary || '',
+      cdStyle: i.priv.cdStyle || '{}', cdTracked: i.priv.cdTracked || '0',
+    }));
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  a.download = 'countdown-calendar-' + ymd(new Date()) + '.json';
+  a.click(); URL.revokeObjectURL(a.href);
+};
+$('importBtn').onclick = () => $('importFile').click();
+$('importFile').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  const msg = $('ioMsg');
+  try {
+    const data = JSON.parse(await f.text());
+    if (data.app !== 'countdown-calendar' || typeof data.settings !== 'object') throw new Error('Not a Countdown Calendar export.');
+    settings = { ...defaults, ...data.settings };
+    saveSettings();
+    let done = 0, skipped = 0;
+    if (Array.isArray(data.cards) && data.cards.length) {
+      if (!token) throw new Error('Settings imported. Sign in, then import again to restore card data.');
+      for (const c of data.cards) {
+        const it = events.find((i) => i.calId === c.calId && i.masterId === c.id);
+        if (!it) { skipped++; continue; }
+        await writeMeta(it, { cdStyle: c.cdStyle, cdTracked: c.cdTracked }); done++;
+      }
+    }
+    msg.textContent = `Imported settings${data.cards ? `; ${done} cards restored, ${skipped} not found` : ''}.`;
+    openSettings(); if (token) load(); else render();
+  } catch (err) { msg.textContent = err.message; }
 };
 
 render();

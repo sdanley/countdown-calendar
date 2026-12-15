@@ -11,6 +11,7 @@
   <h1>⏳ Countdown Calendar</h1>
   <div class="actions">
     <span id="sizes" class="seg" title="Card size (Auto uses each event's own size)"><button data-s="auto">Auto</button><button data-s="s">S</button><button data-s="m">M</button><button data-s="l">L</button></span>
+    <input id="search" type="search" placeholder="Search events…" aria-label="Search events">
     <button id="addBtn" hidden>+ Add</button>
     <button id="holBtn" hidden>🎉 Holidays</button>
     <button id="refresh" hidden>Refresh</button>
@@ -38,17 +39,26 @@
     <fieldset>
       <legend>Calendars</legend>
       <div id="calList"><em>Sign in to load calendars.</em></div>
-      <small><b>Show all</b>: every event in that calendar. <b>Tag only</b>: only tagged events from that calendar.</small>
+      <small><b>Show all</b>: every event in that calendar. <b>Tag only</b>: only tagged events. <b>Off</b>: not shown. <b>Hide</b>: not shown and not offered when adding or editing.</small>
     </fieldset>
-    <label>Anniversary: lead with "since last" for this many days after each occurrence
-      <input id="sinceWindow" type="number" min="0" value="14">
-    </label>
-    <label>Order
-      <select id="order">
-        <option value="soonest">Soonest first, then past (most recent first)</option>
-        <option value="date">By date, oldest to newest</option>
-      </select>
-    </label>
+    <fieldset>
+      <legend>Order &amp; anniversaries</legend>
+      <label>Order
+        <select id="order">
+          <option value="soonest">Soonest first, then past (most recent first)</option>
+          <option value="date">By date, oldest to newest</option>
+        </select>
+      </label>
+      <label>Lead with "since last" for this many days after each anniversary
+        <input id="sinceWindow" type="number" min="0" value="14">
+      </label>
+    </fieldset>
+    <fieldset>
+      <legend>Backup</legend>
+      <label class="row"><input id="exportCards" type="checkbox"> Include card data (per-event look and display choices)</label>
+      <div class="row2"><button type="button" id="exportBtn">Export</button><button type="button" id="importBtn">Import</button><input id="importFile" type="file" accept="application/json" hidden></div>
+      <small id="ioMsg"></small>
+    </fieldset>
     <label class="row"><input id="scenes" type="checkbox"> Generated card looks (backgrounds, patterns, borders)</label>
     <label>Hide events older than (days, blank = never)
       <input id="maxPast" type="number" min="0">

@@ -16,6 +16,17 @@ Static web app that shows countdowns/count-ups for Google Calendar events. No ba
 
 The client ID is not a secret and is stored only in your browser's localStorage. Scopes requested: `calendar.events` and `calendar.calendarlist.readonly`.
 
+## Using it
+
+- **Cards:** click for full details (Markdown descriptions); **✎** edits title, date, description, calendar (changing it moves the event), look, and can delete. Keyboard: Tab to a card, Enter opens details, `e` edits, arrow keys move between cards.
+- **Size:** header **Auto / S / M / L** sets all cards; in Auto each card has a small ⤡ handle (bottom-right) that cycles S → M → L.
+- **Search:** the header box filters by title, name, description, location and calendar.
+- **Anniversaries:** birthday/yearly all-day events show next, last and first occurrence, leading with "since" for a configurable number of days.
+- **Holidays:** the 🎉 picker adds US holidays you're missing.
+- **Calendar modes (Settings):** *Off* (not shown), *Tag only*, *Show all*, *Hide* (not shown and not offered in the editor). Read-only calendars (e.g. Birthdays) keep looks in this browser only.
+- **Export / Import:** Settings → Backup saves settings as JSON; tick *Include card data* to also include each event's look/display choices (re-applied to matching events on import; sign in first).
+- Layout adapts to phones (single column, full-width search and dialogs).
+
 ## Local
 
 `python3 -m http.server 8000`

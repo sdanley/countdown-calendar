@@ -52,3 +52,19 @@ button.danger { background:#7f1d1d; margin-right:auto; } button.danger:hover { b
 .md pre { background:#0f172a; padding:.6rem; border-radius:6px; overflow:auto; } .md a, dialog menu a { color:#93c5fd; }
 dialog menu a { margin-right:auto; align-self:center; }
 .seg { display:inline-flex; } .seg button { border-radius:0; padding:.35rem .6rem; } .seg button:first-child { border-radius:6px 0 0 6px; } .seg button:last-child { border-radius:0 6px 6px 0; } .seg button.on { background:var(--accent, #4f46e5); outline:2px solid #fff3; }
+
+.card .grab { position:absolute; bottom:.4rem; right:.4rem; padding:0 .35rem; font-size:.9rem; background:transparent; opacity:0; z-index:10; }
+.card:hover .grab, .card:focus-within .grab { opacity:.7; } .card .grab:hover { opacity:1; }
+@media (hover:none) { .card .grab { opacity:.5; } }
+.card:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible { outline:2px solid #93c5fd; outline-offset:2px; }
+#search { width:11rem; padding:.35rem .6rem; background:#0f172a; color:var(--text); border:1px solid #475569; border-radius:6px; }
+.row2 { display:flex; gap:.5rem; margin:.4rem 0; }
+@media (max-width:640px) {
+  header { padding:.7rem .8rem; } header h1 { font-size:1.2rem; }
+  .actions { width:100%; display:flex; flex-wrap:wrap; gap:.4rem; } #search { flex:1 1 100%; width:auto; order:-1; }
+  main { padding:.6rem; } .grid { grid-template-columns:1fr; } .card.l { grid-column:auto; }
+  dialog { width:calc(100vw - 1rem); max-width:none; max-height:92vh; padding:1rem; }
+  .card .edit, .card .grab { padding:.45rem .7rem; }
+  button, select, input { min-height:2.3rem; }
+}
+.card > .grab { position:absolute; }
