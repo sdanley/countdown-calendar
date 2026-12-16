@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { setClock, isLeap, nextAnniv, prevAnniv, hasRealYear, autoAnniv, isAnniv, format, sortInfo, dayDiff } from '../dates.js';
+import { setClock, isLeap, nextAnniv, prevAnniv, hasRealYear, autoAnniv, isAnniv, format, sortInfo, dayDiff, dateParts } from '../dates.js';
 import { markdown } from '../markdown.js';
+import { execFileSync } from 'node:child_process';
 
 const at = (y, m, d, h = 12) => setClock(() => new Date(y, m - 1, d, h).getTime());
 const day = (y, m, d) => new Date(y, m - 1, d).getTime();
@@ -85,4 +86,71 @@ test('markdown escapes HTML and only allows http(s) links', () => {
   assert.ok(!h.includes('<script>'));
   assert.ok(!/href="javascript/.test(h));
   assert.ok(h.includes('<strong>b</strong>') && h.includes('href="https://e.com"'));
+});
+
+test('weeks cornerstone includes whole years and months in the total', () => {
+  const config = { cornerstone: 'weeks', units: ['weeks', 'days'] };
+  assert.deepEqual(dateParts(day(2025, 1, 1), day(2026, 2, 14), config), [
+    { unit: 'weeks', count: 58 }, { unit: 'days', count: 3 },
+  ]);
+});
+
+test('omitted units roll into the next visible remainder', () => {
+  const config = { cornerstone: 'years', units: ['years', 'days'] };
+  assert.deepEqual(dateParts(day(2024, 1, 1), day(2025, 2, 10), config), [
+    { unit: 'years', count: 1 }, { unit: 'days', count: 40 },
+  ]);
+});
+
+test('month and year units require matching calendar dates', () => {
+  const months = { cornerstone: 'months', units: ['months', 'days'] };
+  assert.deepEqual(dateParts(day(2025, 1, 31), day(2025, 2, 28), months), [
+    { unit: 'months', count: 0 }, { unit: 'days', count: 28 },
+  ]);
+  assert.deepEqual(dateParts(day(2025, 1, 31), day(2025, 3, 31), months), [
+    { unit: 'months', count: 2 }, { unit: 'days', count: 0 },
+  ]);
+  assert.deepEqual(dateParts(day(2024, 2, 29), day(2025, 2, 28), { cornerstone: 'years', units: ['days'] }), [
+    { unit: 'years', count: 0 }, { unit: 'days', count: 365 },
+  ]);
+});
+
+test('sub-day precision is truncated and direction does not change totals', () => {
+  const cfg = { cornerstone: 'hours', units: ['minutes', 'seconds'] };
+  assert.deepEqual(dateParts(0, 3661999, cfg), [
+    { unit: 'hours', count: 1 }, { unit: 'minutes', count: 1 }, { unit: 'seconds', count: 1 },
+  ]);
+  assert.deepEqual(dateParts(3661999, 0, cfg), dateParts(0, 3661999, cfg));
+});
+
+test('custom format retains anniversary target and default formats remain unchanged', () => {
+  at(2026, 5, 10);
+  const now = new Date(2026, 4, 10, 12).getTime();
+  const item = allDay('1990-05-05', { recurrence: ['RRULE:FREQ=YEARLY'] });
+  assert.equal(format(item, now, 14).text, '5 days');
+  item.style.dateParts = { cornerstone: 'days', units: ['days', 'hours'] };
+  assert.equal(format(item, now, 14).text, '5 days, 12 hours');
+  assert.equal(format(item, now, 14).past, true);
+});
+
+test('custom all-day date parts use midnight for sub-day precision', () => {
+  at(2026, 1, 10);
+  const item = allDay('2026-01-11', { style: { dateParts: { cornerstone: 'hours', units: ['hours'] } } });
+  assert.equal(format(item, new Date(2026, 0, 10, 12).getTime()).text, '12 hours');
+});
+
+test('calendar days and elapsed hours account for daylight saving time', () => {
+  const script = `
+    import { dateParts } from './dates.js';
+    const from = new Date(2026, 2, 7, 12).getTime();
+    const to = new Date(2026, 2, 8, 12).getTime();
+    console.log(JSON.stringify([
+      dateParts(from, to, { cornerstone: 'days', units: ['hours'] }),
+      dateParts(from, to, { cornerstone: 'hours', units: [] }),
+    ]));
+  `;
+  const result = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: new URL('..', import.meta.url), env: { ...process.env, TZ: 'America/New_York' }, encoding: 'utf8',
+  }));
+  assert.deepEqual(result, [[{ unit: 'days', count: 1 }, { unit: 'hours', count: 0 }], [{ unit: 'hours', count: 23 }]]);
 });

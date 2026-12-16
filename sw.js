@@ -1,5 +1,5 @@
 // App-shell cache: stale-while-revalidate for same-origin files; Google APIs are never cached here.
-const CACHE = 'cd-shell-v1';
+const CACHE = 'cd-shell-v2';
 const SHELL = ['./', 'index.html', 'app.js', 'dates.js', 'markdown.js', 'scene.js', 'style.css'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => {

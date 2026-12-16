@@ -6,7 +6,7 @@ const PEOPLE = 'https://people.googleapis.com/v1';
 const API = 'https://www.googleapis.com/calendar/v3';
 import {
   isAllDay, startMs, dayDiff, parseDate, originOf, autoAnniv, effAnniv, isAnniv, hasRealYear,
-  nextAnniv, expired, sortInfo, pad, ymd, format as formatItem,
+  nextAnniv, expired, sortInfo, pad, ymd, DATE_UNITS, format as formatItem,
 } from './dates.js';
 import { esc, markdown } from './markdown.js';
 const format = (item, now) => formatItem(item, now, settings.sinceWindow ?? 14);
@@ -289,8 +289,8 @@ function withMilestones(list) {
       if (startMs({ start: { date } }) < new Date().setHours(0, 0, 0, 0)) continue;
       const base = it.style.name || it.ev.summary || '';
       out.push({
-        ...it, parent: it, ev: { ...it.ev, id: `${it.ev.id}#m${age}`, start: { date }, end: { date }, eventType: 'default' },
-        style: { ...it.style, name: `${base} · age ${age}`, anniv: false, milestones: undefined },
+        ...it, parent: it, milestoneAge: age, ev: { ...it.ev, id: `${it.ev.id}#m${age}`, start: { date }, end: { date }, eventType: 'default' },
+        style: { ...it.style, ...(it.style.milestoneFormats?.[age] || {}), dateParts: it.style.milestoneFormats?.[age] ? it.style.milestoneFormats[age].dateParts : it.style.dateParts, name: `${base} · age ${age}`, anniv: false, milestones: undefined },
         recurrence: [], originDate: null, master: null,
       });
     }
@@ -424,10 +424,80 @@ setInterval(tick, 1000);
 
 // ---------- event editor ----------
 let editing = null; // null while adding a new event
+let editingView = null;
+let draftParts = null;
 const pendingAdds = [];
 const writable = () => calendars.filter((c) => writableCal(c) && settings.calendars[c.id] !== 'hide');
 
+const defaultParts = () => ({ cornerstone: 'days', units: ['days', 'hours', 'minutes'] });
+function updatePartsEditor() {
+  const separate = !editingView?.parent || $('edMilestoneFormat').checked;
+  $('edFormat').disabled = !separate;
+  $('edParts').hidden = !separate || $('edFormat').value !== 'parts';
+  if ($('edParts').hidden) return;
+  const first = DATE_UNITS.indexOf(draftParts.cornerstone);
+  $('edCornerstone').value = draftParts.cornerstone;
+  $('edUnitButtons').innerHTML = DATE_UNITS.map((u, i) =>
+    `<button type="button" data-unit="${u}" aria-pressed="${i === first || (i > first && draftParts.units.includes(u))}" title="${i < first ? 'Hold to make largest' : i === first ? 'Largest unit' : 'Toggle remainder; hold to make largest'}">${u}</button>`).join('');
+  if (!$('edDate').value) { $('edPartsPreview').textContent = 'Choose a date to preview.'; return; }
+  let previewItem = editingView || { ev: { start: { date: $('edDate').value }, summary: '' }, style: {}, recurrence: [] };
+  if (!previewItem.parent) {
+    const date = $('edDate').value, time = $('edTime').value;
+    const start = time ? { dateTime: new Date(`${date}T${time}`).toISOString() } : { date };
+    previewItem = { ...previewItem, ev: { ...previewItem.ev, start }, originDate: time ? null : date };
+  }
+  const preview = { ...previewItem, style: { ...previewItem.style, dateParts: draftParts } };
+  $('edPartsPreview').textContent = 'Preview: ' + format(preview, Date.now()).text;
+}
+
+$('edCornerstone').innerHTML = DATE_UNITS.map((u) => `<option value="${u}">${u}</option>`).join('');
+$('edCornerstone').onchange = (e) => {
+  draftParts.cornerstone = e.target.value;
+  updatePartsEditor();
+};
+$('edFormat').onchange = () => { if (!draftParts) draftParts = defaultParts(); updatePartsEditor(); };
+$('edMilestoneFormat').onchange = updatePartsEditor;
+$('edDate').addEventListener('change', updatePartsEditor);
+$('edTime').addEventListener('change', updatePartsEditor);
+let holdTimer, holdUnit = '', held = false;
+$('edUnitButtons').onpointerdown = (e) => {
+  const button = e.target.closest('button');
+  if (!button || e.button !== 0) return;
+  held = false;
+  holdUnit = button.dataset.unit;
+  holdTimer = setTimeout(() => {
+    held = true;
+    draftParts.cornerstone = holdUnit;
+    // Keep the button in the DOM until pointerup so the following click is suppressed.
+    $('edCornerstone').value = holdUnit;
+  }, 600);
+};
+$('edUnitButtons').addEventListener('pointerup', () => clearTimeout(holdTimer));
+for (const name of ['pointercancel', 'pointerleave']) {
+  $('edUnitButtons').addEventListener(name, () => {
+    clearTimeout(holdTimer);
+    if (held) { held = false; updatePartsEditor(); }
+  });
+}
+$('edUnitButtons').onclick = (e) => {
+  const button = e.target.closest('button');
+  if (!button) return;
+  const unit = button.dataset.unit;
+  if (held) {
+    held = false;
+    updatePartsEditor();
+    $('edUnitButtons').querySelector(`[data-unit="${unit}"]`).focus();
+    return;
+  }
+  if (DATE_UNITS.indexOf(unit) <= DATE_UNITS.indexOf(draftParts.cornerstone)) return;
+  draftParts.units = draftParts.units.includes(unit) ? draftParts.units.filter((u) => u !== unit) : [...draftParts.units, unit];
+  updatePartsEditor();
+  $('edUnitButtons').querySelector(`[data-unit="${unit}"]`).focus();
+};
+$('edUnitButtons').oncontextmenu = (e) => e.preventDefault();
+
 function openEditor(item) {
+  editingView = item || null;
   item = item && real(item);
   editing = item || null;
   const adding = !item;
@@ -455,7 +525,12 @@ function openEditor(item) {
   $('edName').value = st.name || '';
   $('edEmoji').value = st.emoji || '';
   $('edColor').value = st.color || '#4f46e5';
-  $('edFormat').value = st.format || 'auto';
+  const override = editingView?.parent && st.milestoneFormats?.[editingView.milestoneAge];
+  const formatStyle = override || st;
+  $('edMilestoneFormatRow').hidden = !editingView?.parent;
+  $('edMilestoneFormat').checked = !!override;
+  $('edFormat').value = formatStyle.dateParts ? 'parts' : (formatStyle.format || 'auto');
+  draftParts = formatStyle.dateParts ? { cornerstone: formatStyle.dateParts.cornerstone, units: [...formatStyle.dateParts.units] } : defaultParts();
   $('edSize').value = st.size || 'm';
   $('edHidden').checked = !!st.hidden;
   $('edAnniv').checked = adding ? false : effAnniv(item);
@@ -470,6 +545,7 @@ function openEditor(item) {
     const priv = item.priv || {};
     $('edTracked').checked = priv.cdTracked === '1' || tagRegex().test(item.ev.summary || '') || tagRegex().test(item.ev.description || '');
   }
+  updatePartsEditor();
   $('editor').showModal();
 }
 $('addBtn').onclick = () => openEditor(null);
@@ -550,13 +626,28 @@ async function saveEvent(style, tracked) {
 $('edSave').onclick = async (e) => {
   e.preventDefault();
   const style = {
+    ...(editing?.style || {}),
     name: $('edName').value.trim(), emoji: $('edEmoji').value.trim(),
-    format: $('edFormat').value, size: $('edSize').value, hidden: $('edHidden').checked,
+    size: $('edSize').value, hidden: $('edHidden').checked,
   };
+  const selectedFormat = $('edFormat').value === 'parts'
+    ? { format: 'parts', dateParts: { cornerstone: draftParts.cornerstone, units: [...draftParts.units] } }
+    : { format: $('edFormat').value };
+  if (editingView?.parent) {
+    const milestoneFormats = { ...(style.milestoneFormats || {}) };
+    if ($('edMilestoneFormat').checked) milestoneFormats[editingView.milestoneAge] = selectedFormat;
+    else delete milestoneFormats[editingView.milestoneAge];
+    style.milestoneFormats = milestoneFormats;
+  } else {
+    style.format = selectedFormat.format;
+    if (selectedFormat.dateParts) style.dateParts = selectedFormat.dateParts;
+    else delete style.dateParts;
+  }
   // Only pin a color once chosen; otherwise the generated accent applies.
   if ((editing && editing.style.color) || $('edColor').value !== '#4f46e5') style.color = $('edColor').value;
   // Only pin the choice when it differs from the automatic default.
   const auto = editing ? autoAnniv(editing) : false;
+  delete style.look; delete style.window; delete style.sceneSeed; delete style.anniv; delete style.milestones;
   if ($('edLook').value !== 'auto') style.look = $('edLook').value;
   if ($('edMilestones').value.trim()) style.milestones = $('edMilestones').value.trim();
   if ($('edWindow').value !== '') style.window = Math.max(0, +$('edWindow').value);

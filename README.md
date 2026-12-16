@@ -23,6 +23,7 @@ The client ID is not a secret and is stored only in your browser's localStorage.
 - **Search:** the header box filters by title, name, description, location and calendar.
 - **Anniversaries:** birthday/yearly all-day events show next, last and first occurrence, leading with "since" for a configurable number of days.
 - **Milestones:** in an anniversary's editor, set *Milestone ages* (e.g. `65, 67`) to add countdown cards for those future birthdays (e.g. retirement). They follow the parent event: editing, hiding or resizing one changes the original.
+- **Custom date parts:** in the editor select *Custom date parts*. Press and hold a unit (or use *Largest unit*) to choose the cornerstone, and tap smaller units to toggle their remainders. Omitted units roll into the next shown unit. Months and years require a matching calendar day; all-day dates use local midnight when showing hours or smaller. A milestone can have its own format by editing its card and selecting *Use a separate format*.
 - **Holidays:** the 🎉 picker adds US holidays you're missing.
 - **Calendar modes (Settings):** *Off* (not shown), *Label only*, *Show all*, *Hide* (not shown and not offered in the editor). Read-only calendars (e.g. Birthdays) keep looks in this browser only.
 - **Export / Import:** Settings → Backup saves settings as JSON; tick *Include card data* to also include each event's look/display choices (re-applied to matching events on import; sign in first).

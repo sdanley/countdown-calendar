@@ -95,8 +95,17 @@
         <option value="days">Days only</option>
         <option value="dhm">Days / hours / minutes</option>
         <option value="dhms">Days / hours / minutes / seconds</option>
+        <option value="parts">Custom date parts</option>
       </select>
     </label>
+    <label class="row" id="edMilestoneFormatRow" hidden><input type="checkbox" id="edMilestoneFormat"> Use a separate format for this milestone</label>
+    <fieldset id="edParts" hidden>
+      <legend>Custom date parts</legend>
+      <small>Press and hold a unit to make it the largest; tap smaller units to show or hide them. Or choose the largest unit below.</small>
+      <label>Largest unit <select id="edCornerstone"></select></label>
+      <div id="edUnitButtons" class="unit-buttons"></div>
+      <small id="edPartsPreview" aria-live="polite"></small>
+    </fieldset>
     <label>Size
       <select id="edSize"><option value="s">Small</option><option value="m">Medium</option><option value="l">Large</option></select>
     </label>

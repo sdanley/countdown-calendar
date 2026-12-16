@@ -47,12 +47,72 @@ export function prevAnniv(origin) { // most recent occurrence on or before today
 export const fmtDate = (ms) => new Date(ms).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 export const plural = (n, w) => `${n.toLocaleString()} ${w}${n === 1 ? '' : 's'}`;
 
+export const DATE_UNITS = ['years', 'months', 'weeks', 'days', 'hours', 'minutes', 'seconds'];
+
+// Add calendar months without inventing a day that does not exist in the target month.
+function matchingMonth(date, months) {
+  const index = date.getFullYear() * 12 + date.getMonth() + months;
+  const year = Math.floor(index / 12), month = index - year * 12;
+  const result = new Date(date);
+  result.setDate(1);
+  result.setFullYear(year, month, 1);
+  result.setDate(date.getDate());
+  return result.getMonth() === month && result.getFullYear() === year ? result : null;
+}
+
+export function dateParts(from, to, config) {
+  const first = DATE_UNITS.indexOf(config?.cornerstone);
+  if (first < 0 || !Array.isArray(config.units)) throw new Error('Invalid date-part format');
+  const enabled = DATE_UNITS.filter((unit, i) => i >= first && (i === first || config.units.includes(unit)));
+  let cursor = new Date(Math.min(from, to));
+  const end = new Date(Math.max(from, to));
+  if (!Number.isFinite(cursor.getTime()) || !Number.isFinite(end.getTime())) throw new Error('Invalid date');
+  const result = [];
+  for (const unit of enabled) {
+    let count = 0;
+    if (unit === 'years' || unit === 'months') {
+      const step = unit === 'years' ? 12 : 1;
+      const months = (end.getFullYear() - cursor.getFullYear()) * 12 + end.getMonth() - cursor.getMonth();
+      count = Math.floor(months / step);
+      let candidate = matchingMonth(cursor, count * step);
+      while (count > 0 && (!candidate || candidate > end)) candidate = matchingMonth(cursor, --count * step);
+      if (candidate) cursor = candidate;
+    } else if (unit === 'weeks' || unit === 'days') {
+      const ordinal = (d) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5;
+      const step = unit === 'weeks' ? 7 : 1;
+      count = Math.floor((ordinal(end) - ordinal(cursor)) / step);
+      const advance = (n) => { const d = new Date(cursor); d.setDate(d.getDate() + n * step); return d; };
+      let candidate = advance(count);
+      while (count > 0 && candidate > end) candidate = advance(--count);
+      cursor = candidate;
+    } else {
+      const duration = { hours: 3600000, minutes: 60000, seconds: 1000 }[unit];
+      count = Math.floor((end - cursor) / duration);
+      cursor = new Date(cursor.getTime() + count * duration);
+    }
+    result.push({ unit, count });
+  }
+  return result;
+}
+
+function customText(item, target, now, fallback) {
+  const config = item.style.dateParts;
+  if (!config) return fallback;
+  const first = DATE_UNITS.indexOf(config.cornerstone);
+  if (first < 0 || !Array.isArray(config.units)) return fallback;
+  const hasSubday = DATE_UNITS.slice(4).some((u, i) => i + 4 >= first && (u === config.cornerstone || config.units.includes(u)));
+  const current = new Date(now);
+  if (isAllDay(item.ev) && !hasSubday) current.setHours(0, 0, 0, 0);
+  return dateParts(current.getTime(), target, config)
+    .map(({ unit, count }) => plural(count, unit.slice(0, -1))).join(', ');
+}
+
 export function format(item, now, sinceWindow = 14) {
   if (isAnniv(item)) {
     const o = parseDate(originOf(item));
     if (!hasRealYear(originOf(item))) {
       const until = dayDiff(nextAnniv(originOf(item)));
-      return { text: until === 0 ? 'Today' : plural(until, 'day'), past: false, today: until === 0 };
+      return { text: customText(item, nextAnniv(originOf(item)), now, until === 0 ? 'Today' : plural(until, 'day')), past: false, today: until === 0 };
     }
     const firstMs = new Date(o.y, o.m - 1, o.d).getTime();
     const sinceFirst = -dayDiff(firstMs);
@@ -68,14 +128,18 @@ export function format(item, now, sinceWindow = 14) {
       else lines.push(until === 0 ? '🎉 Today!' : `Next: ${fmtDate(nextMs)} · in ${plural(until, 'day')}`);
       if (lastMs !== firstMs || !showSince) lines.push(`First: ${fmtDate(firstMs)} · ${ago(sinceFirst)}`);
       const sub = lines.filter(Boolean).join('\n');
-      if (showSince) return { text: sinceLast === 0 ? 'Today' : plural(sinceLast, 'day'), past: true, today: sinceLast === 0, sub };
-      return { text: until === 0 ? 'Today' : plural(until, 'day'), past: false, today: until === 0, sub };
+      if (showSince) return { text: customText(item, lastMs, now, sinceLast === 0 ? 'Today' : plural(sinceLast, 'day')), past: true, today: sinceLast === 0, sub };
+      return { text: customText(item, nextMs, now, until === 0 ? 'Today' : plural(until, 'day')), past: false, today: until === 0, sub };
     }
   }
   const ms = startMs(item.ev);
   const fmt = item.style.format || 'auto';
   const allDay = isAllDay(item.ev);
   if (!allDay && ms <= now) return { text: 'Started', past: true, today: true };
+  if (item.style.dateParts) {
+    const d = allDay ? dayDiff(ms) : null;
+    return { text: customText(item, ms, now, ''), past: allDay ? d < 0 : ms < now, today: allDay && d === 0 };
+  }
   if ((allDay && fmt === 'auto') || fmt === 'days') {
     const d = allDay ? dayDiff(ms) : Math.trunc((ms - now) / 864e5);
     const n = Math.abs(d);

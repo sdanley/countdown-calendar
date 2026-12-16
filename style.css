@@ -76,3 +76,6 @@ dialog menu a { margin-right:auto; align-self:center; }
 .showh { color:var(--muted); font-size:.85rem; margin-right:.4rem; }
 .toast { position:fixed; bottom:1rem; left:50%; transform:translateX(-50%); background:#1e293b; border:1px solid #475569; padding:.5rem .9rem; border-radius:8px; display:flex; gap:.8rem; align-items:center; z-index:100; }
 .toast[hidden] { display:none; }
+.unit-buttons { display:flex; flex-wrap:wrap; gap:.3rem; margin:.5rem 0; }
+.unit-buttons button { padding:.35rem .55rem; }
+.unit-buttons button[aria-pressed=true] { background:#4f46e5; }
