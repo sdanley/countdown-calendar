@@ -642,18 +642,38 @@ const pendingAdds = [];
 const writable = () => calendars.filter((c) => writableCal(c) && settings.calendars[c.id] !== 'hide');
 
 const defaultParts = () => ({ cornerstone: 'days', units: ['days', 'hours', 'minutes'] });
+const FORMAT_PRESETS = new Map([
+  ['ymd', ['years', 'months', 'days']],
+  ['ymwd', ['years', 'months', 'weeks', 'days']],
+  ['ym', ['years', 'months']],
+  ['md', ['months', 'days']],
+  ['wd', ['weeks', 'days']],
+]);
+function formatOption(style, fallback) {
+  if (style.dateParts) return FORMAT_PRESETS.has(style.format) ? style.format : 'parts';
+  return style.format ?? fallback;
+}
 function drawUnits(container, draft) {
   const first = DATE_UNITS.indexOf(draft.cornerstone);
   container.innerHTML = DATE_UNITS.slice(first + 1).map((u) =>
     `<label class="unit-option"><input type="checkbox" value="${u}" ${draft.units.includes(u) ? 'checked' : ''}> ${u}</label>`).join('');
 }
 function formatChoice(select, draft) {
-  return select.value === 'parts'
-    ? { format: 'parts', dateParts: { cornerstone: draft.cornerstone, units: [...draft.units] } }
-    : { format: select.value };
+  const format = select.value;
+  const units = FORMAT_PRESETS.get(format);
+  if (units) return { format, dateParts: { cornerstone: units[0], units: [...units] } };
+  if (format === 'parts') return { format, dateParts: { cornerstone: draft.cornerstone, units: [...draft.units] } };
+  return { format };
 }
 function bindFormatControls(prefix, getDraft, update) {
   const largest = $(prefix + 'Cornerstone'), units = $(prefix + 'UnitButtons');
+  const presets = document.createElement('optgroup');
+  presets.label = 'Longer countdowns';
+  for (const [value, parts] of FORMAT_PRESETS) {
+    const label = parts.join(', ');
+    presets.append(new Option(label[0].toUpperCase() + label.slice(1), value));
+  }
+  $(prefix + 'Format').querySelector('[value="parts"]').before(presets);
   largest.innerHTML = DATE_UNITS.map((unit) => `<option value="${unit}">${unit}</option>`).join('');
   largest.onchange = () => { getDraft().cornerstone = largest.value; update(); };
   units.onchange = ({ target }) => {
@@ -690,10 +710,12 @@ function updatePartsEditor() {
     if ($('edWindow').value === '') delete style.window;
     else style.window = Math.max(0, +$('edWindow').value);
   }
-  const choice = !separate ? null : $('edFormat').value;
-  if (choice === 'inherit') { delete style.format; delete style.dateParts; }
-  else if (choice === 'parts') { style.format = 'parts'; style.dateParts = draftParts; }
-  else if (choice) { style.format = choice; delete style.dateParts; }
+  if (separate) {
+    const choice = formatChoice($('edFormat'), draftParts);
+    delete style.format;
+    delete style.dateParts;
+    if (choice.format !== 'inherit') Object.assign(style, choice);
+  }
   const preview = { ...previewItem, style };
   const result = format(preview, Date.now());
   $('edPartsPreview').textContent = 'Preview: ' + previewText(result);
@@ -759,7 +781,7 @@ function openEditor(item) {
   const formatStyle = override || st;
   $('edMilestoneFormatRow').hidden = !editingView?.parent;
   $('edMilestoneFormat').checked = !!override;
-  $('edFormat').value = formatStyle.useDefault ? 'inherit' : formatStyle.dateParts ? 'parts' : (formatStyle.format ?? 'inherit');
+  $('edFormat').value = formatStyle.useDefault ? 'inherit' : formatOption(formatStyle, 'inherit');
   draftParts = formatStyle.dateParts ? { cornerstone: formatStyle.dateParts.cornerstone, units: [...formatStyle.dateParts.units] } : defaultParts();
   $('edSize').value = st.size || 'm';
   $('edHidden').checked = !!st.hidden;
@@ -1110,7 +1132,7 @@ function openSettings() {
   $('order').value = settings.order || 'soonest';
   $('sinceWindow').value = settings.sinceWindow ?? 14;
   const defaultFormat = settings.defaultFormat || { format: 'auto' };
-  $('defaultFormat').value = defaultFormat.dateParts ? 'parts' : (defaultFormat.format || 'auto');
+  $('defaultFormat').value = formatOption(defaultFormat, 'auto');
   defaultDraftParts = defaultFormat.dateParts ? { cornerstone: defaultFormat.dateParts.cornerstone, units: [...defaultFormat.dateParts.units] } : defaultParts();
   updateDefaultParts();
   const list = $('calList');
@@ -1183,8 +1205,8 @@ function validateBackup(data) {
   }
   if (s.defaultFormat !== undefined) {
     const f = s.defaultFormat;
-    if (!isRecord(f) || !['auto', 'days', 'dhm', 'dhms', 'parts'].includes(f.format) ||
-        (f.format === 'parts' && (!isRecord(f.dateParts) || !DATE_UNITS.includes(f.dateParts.cornerstone) ||
+    if (!isRecord(f) || !(['auto', 'days', 'dhm', 'dhms', 'parts'].includes(f.format) || FORMAT_PRESETS.has(f.format)) ||
+        ((f.format === 'parts' || FORMAT_PRESETS.has(f.format)) && (!isRecord(f.dateParts) || !DATE_UNITS.includes(f.dateParts.cornerstone) ||
           !Array.isArray(f.dateParts.units) || f.dateParts.units.some((unit) => !DATE_UNITS.includes(unit))))) {
       throw new Error('Invalid default format in backup.');
     }

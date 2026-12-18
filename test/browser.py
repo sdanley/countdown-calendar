@@ -263,12 +263,18 @@ def main():
         assert 'months' in page.inner_text('#defaultPartsPreview')
         page.locator('#defaultUnitButtons input[value=seconds]').check()
         assert 'seconds' in page.inner_text('#defaultPartsPreview')
+        page.select_option('#defaultFormat', 'wd')
+        assert 'All-day example: 58 weeks, 3 days' in page.inner_text('#defaultPartsPreview')
+        assert not page.is_visible('#defaultParts')
+        page.select_option('#defaultFormat', 'md')
         page.get_by_text('Offline storage', exact=True).click()
         page.check('#offlineCache')
         page.click('#saveSettings')
         page.wait_for_timeout(400)
         saved_settings = json.loads(page.evaluate("localStorage.getItem('cd.settings')"))
-        assert saved_settings['defaultFormat']['dateParts']['cornerstone'] == 'months'
+        assert saved_settings['defaultFormat'] == {
+            'format': 'md', 'dateParts': {'cornerstone': 'months', 'units': ['months', 'days']},
+        }
         assert json.loads(page.evaluate("localStorage.getItem('cd.offline')"))['c1']['events']
         page.locator('.card', has_text='Birthday').filter(has_not_text='age').first.locator('.edit').click()
         assert page.input_value('#edFormat') == 'parts'
@@ -277,6 +283,18 @@ def main():
         page.wait_for_timeout(300)
         assert 'months' in page.locator('.card', has_text='Birthday').filter(has_not_text='age').first.locator('.big').inner_text()
         assert 'days' in page.locator('.card', has_text='age 65').locator('.big').inner_text()
+        milestone = page.locator('.card', has_text='age 65')
+        milestone.locator('.edit').click()
+        page.select_option('#edFormat', 'ymd')
+        assert 'years' in page.inner_text('#edPartsPreview')
+        assert 'months' in page.inner_text('#edPartsPreview')
+        assert not page.is_visible('#edParts')
+        page.click('#edSave')
+        milestone.locator('.big').filter(has_text='years').wait_for()
+        milestone.locator('.edit').click()
+        assert page.input_value('#edFormat') == 'ymd'
+        page.click('#editorForm [value=cancel]')
+        assert 'months' in page.locator('.card', has_text='age 67').locator('.big').inner_text()
         page.locator('.card-main').first.focus()
         page.keyboard.press('Enter')
         assert page.is_visible('#detail')
@@ -371,6 +389,7 @@ def main():
         with open(downloaded.value.path(), encoding='utf-8') as backup_file:
             backup = json.load(backup_file)
         assert not ({'local', 'localAccounts', 'offlineCache'} & set(backup['settings']))
+        assert backup['settings']['defaultFormat']['format'] == 'md'
         assert 'cards' not in backup
         page.check('#exportCards')
         with page.expect_download() as downloaded_cards:
@@ -382,6 +401,7 @@ def main():
         old_backup = {'app': 'countdown-calendar', 'settings': {
             'clientId': 'x', 'calendars': {'c2': 'all', 'shared': 'all'}, 'offlineCache': False,
             'localAccounts': {'c1': {'old': {'cdStyle': '{}'}}},
+            'defaultFormat': backup['settings']['defaultFormat'],
         }}
         page.locator('#importFile').set_input_files({
             'name': 'old.json', 'mimeType': 'application/json',
@@ -389,6 +409,7 @@ def main():
         })
         page.wait_for_function("document.querySelector('#ioMsg').textContent.includes('Imported settings')")
         imported = json.loads(page.evaluate("localStorage.getItem('cd.settings')"))
+        assert page.input_value('#defaultFormat') == 'md'
         assert imported['offlineCache'] and 'old' in imported['localAccounts']['c1']
         assert 'shared|shared1' in imported['localAccounts']['c1']
         assert 'shared|shared1' in imported['localAccounts']['c2']
@@ -507,7 +528,7 @@ def main():
         worker_page.evaluate('navigator.serviceWorker.ready')
         worker_page.wait_for_function('navigator.serviceWorker.controller !== null')
         keys = worker_page.evaluate('caches.keys()')
-        assert 'another-app' in keys and 'cd-shell-v2' not in keys and 'cd-shell-v5' in keys
+        assert 'another-app' in keys and 'cd-shell-v2' not in keys and 'cd-shell-v6' in keys
         worker_context.set_offline(True)
         worker_page.reload()
         assert worker_page.locator('#settingsBtn').count() == 1
