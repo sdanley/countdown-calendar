@@ -303,6 +303,9 @@ function visible() {
   return withMilestones(events)
     .filter((i) => (settings.showHidden || !i.style.hidden) && !expired(i) && matchesSearch(i))
     .sort((a, b) => {
+      const pinnedA = a.milestoneAge ? !!a.style.milestonePinned?.[a.milestoneAge] : !!a.style.pinned;
+      const pinnedB = b.milestoneAge ? !!b.style.milestonePinned?.[b.milestoneAge] : !!b.style.pinned;
+      if (pinnedA !== pinnedB) return pinnedA ? -1 : 1;
       const A = sortInfo(a), B = sortInfo(b);
       if (settings.order === 'date') return A.ms - B.ms;
       if (A.upcoming !== B.upcoming) return A.upcoming ? -1 : 1;
@@ -342,6 +345,20 @@ async function setHidden(item, hidden) {
 $('showHidden').checked = !!settings.showHidden;
 $('showHidden').onchange = (e) => { settings.showHidden = e.target.checked; saveSettings(); render(); };
 
+async function setPinned(view, pinned) {
+  const age = view.milestoneAge;
+  const item = real(view);
+  if (age) {
+    const milestonePinned = { ...(item.style.milestonePinned || {}) };
+    if (pinned) milestonePinned[age] = true;
+    else delete milestonePinned[age];
+    item.style = { ...item.style, milestonePinned };
+  } else item.style = { ...item.style, pinned: pinned || undefined };
+  item.priv = { ...(item.priv || {}), cdStyle: JSON.stringify(item.style), cdTracked: (item.priv || {}).cdTracked || '0' };
+  render();
+  try { await writeMeta(item, item.priv); saveCache(); }
+  catch (err) { setStatus(err.message); }
+}
 async function cycleSize(item) {
   item = real(item);
   const next = { s: 'm', m: 'l', l: 's' }[item.style.size || 'm'];
@@ -363,6 +380,7 @@ function render() {
     const when = isAllDay(item.ev) ? (isAnniv(item) ? originLabel(item) : item.ev.start.date) : new Date(item.ev.start.dateTime).toLocaleString();
     return `<article class="card ${sizeOf(st)}${st.hidden ? ' is-hidden' : ''}" data-i="${idx}" tabindex="0" role="button" aria-label="${esc(st.name || item.ev.summary || 'event')}" style="--accent:${esc(st.color || '#4f46e5')}">
       <button class="hide" data-i="${idx}" title="${st.hidden ? 'Unhide' : 'Hide'} (h)" aria-label="${st.hidden ? 'Unhide' : 'Hide'}">${st.hidden ? '👁' : '🙈'}</button>
+      <button class="pin${(item.milestoneAge ? st.milestonePinned?.[item.milestoneAge] : st.pinned) ? ' on' : ''}" data-i="${idx}" title="${(item.milestoneAge ? st.milestonePinned?.[item.milestoneAge] : st.pinned) ? 'Unpin from top' : 'Pin to top'} (p)" aria-label="${(item.milestoneAge ? st.milestonePinned?.[item.milestoneAge] : st.pinned) ? 'Unpin from top' : 'Pin to top'}">📌</button>
       <button class="edit" data-i="${idx}" title="Customize" aria-label="Customize">✎</button>
       ${settings.size === 'auto' ? `<button class="grab" data-i="${idx}" title="Resize card (S → M → L)" aria-label="Resize card">⤡</button>` : ''}
       <div class="name">${esc(st.emoji ? st.emoji + ' ' : '')}${esc(st.name || item.ev.summary || '(no title)')}</div>
@@ -375,6 +393,7 @@ function render() {
     if (!card) return;
     const item = visible()[+card.dataset.i];
     if (e.target.closest('.edit')) openEditor(item);
+    else if (e.target.closest('.pin')) setPinned(item, !(item.milestoneAge ? item.style.milestonePinned?.[item.milestoneAge] : item.style.pinned));
     else if (e.target.closest('.hide')) setHidden(item, !item.style.hidden);
     else if (e.target.closest('.grab')) cycleSize(item);
     else openDetail(item);
@@ -385,6 +404,7 @@ function render() {
     const item = visible()[+card.dataset.i];
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(item); }
     else if (e.key === 'e') openEditor(item);
+    else if (e.key === 'p') setPinned(item, !(item.milestoneAge ? item.style.milestonePinned?.[item.milestoneAge] : item.style.pinned));
     else if (e.key === 'h') setHidden(item, !item.style.hidden);
     else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); (card.nextElementSibling || card).focus(); }
     else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); (card.previousElementSibling || card).focus(); }

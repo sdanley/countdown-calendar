@@ -19,6 +19,7 @@ The client ID is not a secret and is stored only in your browser's localStorage.
 ## Using it
 
 - **Cards:** click for full details (Markdown descriptions); **✎** edits title, date, description, calendar (changing it moves the event), look, and can delete. Keyboard: Tab to a card, Enter opens details, `e` edits, arrow keys move between cards.
+- **Pin:** hover or focus a card to reveal 📌; select it (or focus the card and press `p`) to pin it to the top. Milestone cards can be pinned independently.
 - **Size:** header **Auto / S / M / L** sets all cards; in Auto each card has a small ⤡ handle (bottom-right) that cycles S → M → L.
 - **Search:** the header box filters by title, name, description, location and calendar.
 - **Anniversaries:** birthday/yearly all-day events show next, last and first occurrence, leading with "since" for a configurable number of days.

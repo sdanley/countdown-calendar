@@ -79,3 +79,13 @@ dialog menu a { margin-right:auto; align-self:center; }
 .unit-buttons { display:flex; flex-wrap:wrap; gap:.3rem; margin:.5rem 0; }
 .unit-buttons button { padding:.35rem .55rem; }
 .unit-buttons button[aria-pressed=true] { background:#4f46e5; }
+.card .edit { opacity:0; }
+.card:hover .edit, .card:focus-within .edit { opacity:.7; }
+.card .edit:hover { opacity:1; }
+.card .pin { position:absolute; top:.5rem; right:5rem; padding:.2rem .5rem; background:rgba(15,23,42,.55); opacity:0; z-index:10; filter:grayscale(1); }
+.card:hover .pin, .card:focus-within .pin { opacity:.7; }
+.card .pin.on { filter:none; }
+.card .pin:hover { opacity:1; }
+@media (hover:none) {
+  .card .edit, .card .pin { opacity:.6; }
+}
