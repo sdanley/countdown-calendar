@@ -10,30 +10,42 @@
 <header>
   <h1>⏳ Countdown Calendar</h1>
   <div class="actions">
-    <span id="sizes" class="seg" title="Card size (Auto uses each event's own size)"><button data-s="auto">Auto</button><button data-s="s">S</button><button data-s="m">M</button><button data-s="l">L</button></span>
-    <label class="showh"><input id="showHidden" type="checkbox"> Show hidden</label>
     <input id="search" type="search" placeholder="Search events…" aria-label="Search events">
     <button id="addBtn" hidden>+ Add</button>
-    <button id="holBtn" hidden>🎉 Holidays</button>
-    <button id="refresh" hidden>Refresh</button>
     <button id="settingsBtn">Settings</button>
     <button id="signin">Sign in with Google</button>
-    <button id="signout" hidden>Sign out</button>
+    <button id="offlineView" hidden>Open saved offline cards</button>
+    <details class="view-menu">
+      <summary>View &amp; more</summary>
+      <div class="view-options">
+        <span>Card size</span>
+        <span id="sizes" class="seg" aria-label="Card size" title="Auto uses each event's own size"><button data-s="auto">Auto</button><button data-s="s">S</button><button data-s="m">M</button><button data-s="l">L</button></span>
+        <label class="showh"><input id="showHidden" type="checkbox"> Show hidden</label>
+        <button id="holBtn" hidden>🎉 Holidays</button>
+        <button id="refresh" hidden>Refresh</button>
+        <button id="signout" hidden>Sign out</button>
+      </div>
+    </details>
   </div>
 </header>
 
 <div id="toast" class="toast" role="status" hidden></div>
 <main>
-  <p id="status" class="status"></p>
+  <p id="status" class="status" role="status"></p>
   <section id="grid" class="grid"></section>
 </main>
 
 <dialog id="settings">
   <form method="dialog" id="settingsForm">
     <h2>Settings</h2>
+    <details>
+      <summary>Google connection</summary>
     <label>Google OAuth client ID
       <input id="clientId" placeholder="xxxx.apps.googleusercontent.com">
     </label>
+    <label class="row"><input id="contacts" type="checkbox"> Include birthdays from Google Contacts</label>
+    <small>Requires the People API and permission to read contacts. Birthdays are read-only.</small>
+    </details>
     <label>Label that marks an event for display
       <input id="tag" placeholder="countdown">
     </label>
@@ -45,6 +57,20 @@
     </fieldset>
     <fieldset>
       <legend>Order &amp; anniversaries</legend>
+      <label>Default countdown format
+        <select id="defaultFormat">
+          <option value="auto">Auto</option>
+          <option value="days">Days only</option>
+          <option value="dhm">Days / hours / minutes</option>
+          <option value="dhms">Days / hours / minutes / seconds</option>
+          <option value="parts">Custom date parts</option>
+        </select>
+      </label>
+      <fieldset id="defaultParts" hidden>
+        <legend>Default date parts</legend>
+        <label>Largest unit <select id="defaultCornerstone"></select></label>
+        <div id="defaultUnitButtons" class="unit-buttons"></div>
+      </fieldset>
       <label>Order
         <select id="order">
           <option value="soonest">Soonest first, then past (most recent first)</option>
@@ -55,15 +81,15 @@
         <input id="sinceWindow" type="number" min="0" value="14">
       </label>
     </fieldset>
-    <fieldset>
-      <legend>Backup</legend>
+    <details>
+      <summary>Backup</summary>
       <label class="row"><input id="exportCards" type="checkbox"> Include card data (per-event look and display choices)</label>
       <div class="row2"><button type="button" id="exportBtn">Export</button><button type="button" id="importBtn">Import</button><input id="importFile" type="file" accept="application/json" hidden></div>
-      <small id="ioMsg"></small>
-    </fieldset>
+      <small id="ioMsg" role="status"></small>
+    </details>
     <label class="row"><input id="scenes" type="checkbox"> Generated card looks (backgrounds, patterns, borders)</label>
-    <label class="row"><input id="contacts" type="checkbox"> Include birthdays from Google Contacts (read-only; asks for contacts permission)</label>
-    <small>Needs the <b>People API</b> enabled in your Google Cloud project.</small>
+    <label class="row"><input id="offlineCache" type="checkbox"> Save cards for offline viewing on this device</label>
+    <small>Saved event and contact details can be read by anyone using this browser. Turning this off clears all saved offline accounts on this device. Sign in again to make online changes.</small>
     <label>Hide events older than (days, blank = never)
       <input id="maxPast" type="number" min="0">
     </label>
@@ -80,17 +106,22 @@
 <dialog id="editor">
   <form method="dialog" id="editorForm">
     <h2 id="edTitle">Event</h2>
-    <label>Title <input id="edSummary"></label>
-    <label>Description (Markdown supported) <textarea id="edDesc" rows="4"></textarea></label>
-    <label>Date <input id="edDate" type="date"></label>
-    <label>Time (blank = all day) <input id="edTime" type="time"></label>
-    <label id="edCalRow">Calendar (change to move the event) <select id="edCal"></select></label>
-    <label class="row" id="edYearlyRow"><input id="edYearly" type="checkbox"> Repeats yearly</label>
-    <label>Display name <input id="edName"></label>
-    <label>Emoji <input id="edEmoji" maxlength="4"></label>
-    <label>Color <input id="edColor" type="color" value="#4f46e5"></label>
+    <small id="edRoNote" hidden>This calendar is read-only. Display choices are saved in this browser.</small>
+    <fieldset>
+      <legend>Event details</legend>
+      <label>Title <input id="edSummary"></label>
+      <label>Date <input id="edDate" type="date"></label>
+      <label>Time (blank = all day) <input id="edTime" type="time"></label>
+      <label id="edCalRow">Calendar (change to move the event) <select id="edCal"></select></label>
+      <label class="row" id="edYearlyRow"><input id="edYearly" type="checkbox"> Repeats yearly</label>
+      <label>Description (Markdown supported) <textarea id="edDesc" rows="3"></textarea></label>
+    </fieldset>
+    <details open>
+      <summary>Countdown</summary>
+    <label class="row" id="edMilestoneFormatRow" hidden><input type="checkbox" id="edMilestoneFormat"> Use a separate format for this milestone</label>
     <label>Format
       <select id="edFormat">
+        <option value="inherit">Use default</option>
         <option value="auto">Auto (days for all-day, d/h/m for timed)</option>
         <option value="days">Days only</option>
         <option value="dhm">Days / hours / minutes</option>
@@ -98,21 +129,23 @@
         <option value="parts">Custom date parts</option>
       </select>
     </label>
-    <label class="row" id="edMilestoneFormatRow" hidden><input type="checkbox" id="edMilestoneFormat"> Use a separate format for this milestone</label>
     <fieldset id="edParts" hidden>
       <legend>Custom date parts</legend>
-      <small>Press and hold a unit to make it the largest; tap smaller units to show or hide them. Or choose the largest unit below.</small>
       <label>Largest unit <select id="edCornerstone"></select></label>
       <div id="edUnitButtons" class="unit-buttons"></div>
-      <small id="edPartsPreview" aria-live="polite"></small>
+      <small>Skipped units roll into the next selected unit.</small>
     </fieldset>
+    <p id="edPartsPreview" class="format-preview" aria-live="polite"></p>
+    </details>
+    <details>
+      <summary>Appearance &amp; visibility</summary>
+    <label>Display name <input id="edName"></label>
+    <label>Emoji <input id="edEmoji" maxlength="4"></label>
+    <label>Color <input id="edColor" type="color" value="#4f46e5"></label>
     <label>Size
       <select id="edSize"><option value="s">Small</option><option value="m">Medium</option><option value="l">Large</option></select>
     </label>
     <label class="row"><input id="edTracked" type="checkbox"> Tracked (marks this event with the label)</label>
-    <label>Milestone ages (e.g. 65, 67 adds countdown cards for those birthdays)<input id="edMilestones" placeholder="65, 67"></label>
-    <label>Anniversary "since" window in days (blank = default)<input id="edWindow" type="number" min="0"></label>
-    <label class="row"><input id="edAnniv" type="checkbox"> Anniversary: show days since, plus days until the next one</label>
     <label>Card look
       <select id="edLook">
         <option value="auto">Auto (generated from title/date/details)</option>
@@ -124,12 +157,18 @@
     </label>
     <label>Look variation (optional text, changes the generated look)<input id="edSceneSeed"></label>
     <label class="row"><input id="edHidden" type="checkbox"> Hide this event</label>
-    <small id="edRoNote" hidden>This calendar is read-only, so the title, date and description cannot be changed. Look and display choices are saved in this browser only.</small>
-    <p id="edError" class="error"></p>
+    </details>
+    <details>
+      <summary>Anniversary &amp; milestones</summary>
+      <label class="row"><input id="edAnniv" type="checkbox"> Anniversary: show days since and until</label>
+      <label>Milestone ages (e.g. 65, 67)<input id="edMilestones" placeholder="65, 67"></label>
+      <label>Days to show “since” after an anniversary (blank = default)<input id="edWindow" type="number" min="0"></label>
+    </details>
+    <p id="edError" class="error" role="alert"></p>
     <menu>
       <button value="cancel">Cancel</button>
       <button type="button" id="edDelete" class="danger">Delete</button>
-      <button value="reset" id="edReset" type="button">Reset</button>
+      <button value="reset" id="edReset" type="button">Reset display</button>
       <button value="save" id="edSave">Save</button>
     </menu>
   </form>

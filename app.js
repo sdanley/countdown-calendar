@@ -9,7 +9,13 @@ import {
   nextAnniv, expired, sortInfo, pad, ymd, DATE_UNITS, format as formatItem,
 } from './dates.js';
 import { esc, markdown } from './markdown.js';
-const format = (item, now) => formatItem(item, now, settings.sinceWindow ?? 14);
+const format = (item, now) => {
+  const style = item.style;
+  const effective = !style.dateParts && style.format === undefined
+    ? { ...style, ...(settings.defaultFormat || { format: 'auto' }) }
+    : style;
+  return formatItem({ ...item, style: effective }, now, settings.sinceWindow ?? 14);
+};
 const $ = (id) => document.getElementById(id);
 
 const defaults = { clientId: '', tag: 'countdown', calendars: {}, maxPast: '', maxFuture: 730, local: {}, scenes: true, order: 'soonest', sinceWindow: 14, size: 'auto', showHidden: false, contacts: false };
@@ -19,6 +25,8 @@ let token = null; // { value, expires }
 let tokenClient = null;
 let calendars = [];
 let events = [];
+let activeAccount = null;
+let loadGeneration = 0;
 const stillPending = [];
 
 const saveSettings = () => localStorage.setItem('cd.settings', JSON.stringify(settings));
@@ -32,18 +40,28 @@ function initAuth() {
     scope: BASE_SCOPES + (settings.contacts ? ' ' + CONTACTS_SCOPE : ''),
     callback: (resp) => {
       if (resp.error) { setStatus('Sign-in failed: ' + resp.error); return; }
+      const required = (BASE_SCOPES + (settings.contacts ? ' ' + CONTACTS_SCOPE : '')).split(' ');
+      if (resp.scope && required.some((scope) => !resp.scope.split(' ').includes(scope))) {
+        setStatus('Google did not grant all requested permissions. Sign in again and approve the requested access.');
+        return;
+      }
       token = { value: resp.access_token, expires: Date.now() + (resp.expires_in - 60) * 1000 };
       sessionStorage.setItem('cd.token', JSON.stringify(token));
       localStorage.setItem('cd.signedIn', '1');
       onSignedIn();
     },
+    error_callback: (error) => setStatus('Google sign-in failed: ' + (error.message || error.type || 'Please try again.')),
   });
   const saved = JSON.parse(sessionStorage.getItem('cd.token') || 'null');
   if (saved && saved.expires > Date.now()) { token = saved; onSignedIn(); }
-  else if (localStorage.getItem('cd.signedIn')) tokenClient.requestAccessToken({ prompt: '' });
+  else if (saved) sessionStorage.removeItem('cd.token');
 }
 
 function onSignedIn() {
+  ++loadGeneration;
+  activeAccount = null; calendars = []; events = []; pendingAdds.length = 0; stillPending.length = 0;
+  setStatus('Loading…'); render();
+  updateOfflineButton();
   $('signin').hidden = true; $('signout').hidden = false; $('refresh').hidden = false; $('addBtn').hidden = false; $('holBtn').hidden = false;
   load();
 }
@@ -51,23 +69,33 @@ function onSignedIn() {
 $('signin').onclick = () => {
   if (!settings.clientId) { openSettings(); return; }
   if (!tokenClient) initAuth();
+  if (!tokenClient) { setStatus('Google sign-in is unavailable. Check your connection and try again.'); return; }
   tokenClient.requestAccessToken({ prompt: 'consent' });
 };
 $('signout').onclick = () => {
+  ++loadGeneration;
   if (token) google.accounts.oauth2.revoke(token.value);
-  token = null; events = []; localStorage.removeItem('cd.cache');
+  token = null; events = []; calendars = []; activeAccount = null; pendingAdds.length = 0; stillPending.length = 0;
   sessionStorage.removeItem('cd.token'); localStorage.removeItem('cd.signedIn');
+  updateOfflineButton();
   $('signin').hidden = false; $('signout').hidden = true; $('refresh').hidden = true; $('addBtn').hidden = true; $('holBtn').hidden = true;
-  render();
+  setStatus(''); render();
 };
 $('refresh').onclick = load;
 
+function expireSession() {
+  token = null;
+  sessionStorage.removeItem('cd.token');
+  $('signin').hidden = false; $('signout').hidden = true; $('refresh').hidden = true; $('addBtn').hidden = true; $('holBtn').hidden = true;
+  updateOfflineButton();
+}
 async function api(path, opts = {}, base = API) {
-  if (!token || token.expires < Date.now()) throw new Error('Session expired — sign in again.');
+  if (!token || token.expires < Date.now()) { expireSession(); throw new Error('Session expired — sign in again.'); }
   const r = await fetch(base + path, {
     ...opts,
     headers: { Authorization: 'Bearer ' + token.value, 'Content-Type': 'application/json' },
   });
+  if (r.status === 401) { expireSession(); throw new Error('Google authorization expired — sign in again.'); }
   if (!r.ok) throw new Error(`Google API ${r.status} on ${opts.method || 'GET'} ${path.split('?')[0].replace(/\/calendars\/[^/]+/, '/calendars/…')}: ${(await r.text()).replace(/\s+/g, ' ').slice(0, 200)}`);
   const text = await r.text(); // DELETE returns an empty body
   return text ? JSON.parse(text) : null;
@@ -89,7 +117,7 @@ async function loadContactBirthdays() {
       const date = `${year || 1604}-${pad(month)}-${pad(day)}`; // 1604 = Google's "no year" placeholder
       const name = (p.names && p.names[0] && p.names[0].displayName) || '(unnamed)';
       const id = p.resourceName;
-      const priv = settings.local['contacts|' + id] || {};
+      const priv = localForAccount()['contacts|' + id] || {};
       out.push({
         ev: { id, summary: `${name}'s birthday`, eventType: 'birthday', start: { date }, end: { date } },
         calId: 'contacts', calName: 'Contacts birthdays', priv, ro: true, masterId: id, style: parseStyle(priv.cdStyle),
@@ -102,6 +130,7 @@ async function loadContactBirthdays() {
 }
 
 const writableCal = (c) => !!c && (c.accessRole === 'owner' || c.accessRole === 'writer');
+const holidayCal = (c) => /#holiday@group\.v\.calendar\.google\.com$/i.test(c.id);
 
 async function listAll(calId, params) {
   const items = [];
@@ -118,21 +147,43 @@ async function listAll(calId, params) {
 
 const tagRegex = () => new RegExp('(^|\\s)#' + settings.tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i');
 
-async function loadCalendars() {
-  const data = await api('/users/me/calendarList?minAccessRole=reader&showHidden=true');
-  calendars = data.items;
+async function loadCalendars(generation) {
+  const found = [];
+  let pageToken = '';
+  do {
+    const query = new URLSearchParams({ minAccessRole: 'reader', showHidden: 'true' });
+    if (pageToken) query.set('pageToken', pageToken);
+    const data = await api('/users/me/calendarList?' + query);
+    found.push(...(data.items || []));
+    pageToken = data.nextPageToken || '';
+  } while (pageToken);
+  if (generation !== loadGeneration) return false;
+  const primary = found.find((c) => c.primary);
+  if (!primary?.id) throw new Error('Unable to identify the primary calendar for this account.');
+  calendars = found;
+  activeAccount = primary.id;
+  settings.localAccounts = settings.localAccounts || {};
+  if (Object.keys(settings.local || {}).length) {
+    if (confirm(`This browser has older local card settings. Import them for ${activeAccount}? Only accept if they belong to this Google account.`)) {
+      settings.localAccounts[activeAccount] = { ...settings.local, ...settings.localAccounts[activeAccount] };
+      settings.local = {};
+      saveSettings();
+    }
+  }
   // First run: auto-select a calendar called "Countdown"
   if (!Object.keys(settings.calendars).length) {
     for (const c of calendars) if (/^countdown$/i.test(c.summary)) settings.calendars[c.id] = 'all';
     for (const c of calendars) if (!settings.calendars[c.id]) settings.calendars[c.id] = c.primary ? 'tag' : 'off';
     saveSettings();
   }
+  return true;
 }
 
 async function load() {
+  const generation = ++loadGeneration;
   try {
     setStatus('Loading…');
-    if (!calendars.length) await loadCalendars();
+    if (!calendars.length && !await loadCalendars(generation)) return;
     const now = Date.now();
     const pastDays = settings.maxPast === '' ? 3650 : +settings.maxPast;
     const futureDays = settings.maxFuture || 730;
@@ -140,39 +191,43 @@ async function load() {
     const out = [];
     await Promise.all(calendars.map(async (cal) => {
       const mode = settings.calendars[cal.id] || 'off';
-      // Read-only calendars (holidays, subscriptions) list one event per year, so only look back a month and ahead a year.
-      const timeMin = new Date(now - (writableCal(cal) ? pastDays : Math.min(pastDays, 30)) * 864e5).toISOString();
-      const timeMax = new Date(now + (writableCal(cal) ? futureDays : Math.min(futureDays, 365)) * 864e5).toISOString();
+      const timeMin = new Date(now - (holidayCal(cal) ? Math.min(pastDays, 30) : pastDays) * 864e5).toISOString();
+      const timeMax = new Date(now + (holidayCal(cal) ? Math.min(futureDays, 365) : futureDays) * 864e5).toISOString();
       if (mode === 'off' || mode === 'hide') return;
       // Window of expanded instances, plus the unexpanded list for series masters and old one-off events.
       const [inst, base] = await Promise.all([
         listAll(cal.id, { singleEvents: 'true', orderBy: 'startTime', timeMin, timeMax }),
-        listAll(cal.id, { singleEvents: 'false', maxResults: '2500' }).catch(() => []),
+        listAll(cal.id, { singleEvents: 'false', maxResults: '2500' }),
       ]);
+      if (generation !== loadGeneration) return;
       const masters = new Map(base.filter((e) => e.recurrence).map((e) => [e.id, e]));
       const windowStart = new Date(timeMin).getTime();
-      const old = settings.maxPast === '' && writableCal(cal) ? base.filter((e) => !e.recurrence && !e.recurringEventId && e.start && startMs(e) < windowStart) : [];
+      const old = settings.maxPast === '' && !holidayCal(cal) ? base.filter((e) => !e.recurrence && !e.recurringEventId && e.start && startMs(e) < windowStart) : [];
       const have = new Set(inst.map((e) => e.id));
       for (const ev of [...inst, ...old.filter((e) => !have.has(e.id))]) {
         if (ev.status === 'cancelled') continue;
         const master = ev.recurringEventId ? masters.get(ev.recurringEventId) : null;
+        if (ev.recurringEventId && !master) throw new Error(`Could not load a recurring event's series from ${cal.summary}.`);
         const m = master || ev;
         const own = (m.extendedProperties && m.extendedProperties.private) || {};
         const ro = !writableCal(cal) || m.eventType === 'birthday';
-        const priv = ro ? { ...own, ...(settings.local[cal.id + '|' + m.id] || {}) } : own;
+        const priv = ro ? { ...own, ...(localForAccount()[cal.id + '|' + m.id] || {}) } : own;
         const tagged = priv.cdTracked === '1' || re.test(ev.summary || '') || re.test(ev.description || '');
         if (mode === 'tag' && !tagged) continue;
         out.push({
           ev, calId: cal.id, calName: cal.summary, priv, ro, masterId: m.id, style: parseStyle(priv.cdStyle),
           recurrence: m.recurrence || [], originDate: master && master.start.date,
-          master: master && { summary: master.summary, description: master.description, location: master.location, start: master.start },
+          master: master && { summary: master.summary, description: master.description, location: master.location, start: master.start, end: master.end },
         });
       }
     }));
+    if (generation !== loadGeneration) return;
+    let contactError = '';
     if (settings.contacts) {
       try { out.push(...await loadContactBirthdays()); }
-      catch (e) { setStatus('Contact birthdays unavailable: ' + e.message); }
+      catch (e) { contactError = 'Contact birthdays unavailable: ' + e.message; }
     }
+    if (generation !== loadGeneration) return;
     // Locally created events stay until the server list includes them.
     for (const p of pendingAdds.splice(0)) {
       if (out.some((i) => i.ev.id === p.ev.id || i.ev.recurringEventId === p.ev.id)) continue;
@@ -180,19 +235,61 @@ async function load() {
     }
     pendingAdds.push(...stillPending.splice(0));
     events = collapseRecurring(out);
-    if (!/^Contact birthdays/.test($('status').textContent)) setStatus('');
-    saveCache();
+    setStatus('');
+    const cacheError = saveCache();
     render();
-  } catch (e) { setStatus(events.length ? `Offline or error — showing saved data. (${e.message})` : e.message); }
+    if (contactError || cacheError) setStatus([contactError, cacheError].filter(Boolean).join(' '));
+  } catch (e) {
+    if (generation === loadGeneration) setStatus(events.length ? `Refresh failed — showing previously loaded data. (${e.message})` : e.message);
+  }
 }
 
-// Last successful load, so the page can show something instantly (and offline).
+function localForAccount() {
+  if (!activeAccount) return {};
+  settings.localAccounts = settings.localAccounts || {};
+  return settings.localAccounts[activeAccount] || {};
+}
+
+// Cached cards are opt-in and explicitly selected by account when offline.
 function saveCache() {
-  try { localStorage.setItem('cd.cache', JSON.stringify({ events, calendars, at: Date.now() })); } catch { /* storage full */ }
+  if (!settings.offlineCache || !activeAccount || !token) return;
+  try {
+    const saved = JSON.parse(localStorage.getItem('cd.offline') || '{}');
+    saved[activeAccount] = { events, calendars, at: Date.now() };
+    localStorage.setItem('cd.offline', JSON.stringify(saved));
+    updateOfflineButton();
+  } catch (err) {
+    const message = 'Could not save offline cards: ' + err.message;
+    setStatus(message);
+    return message;
+  }
 }
-function loadCache() {
-  try { const c = JSON.parse(localStorage.getItem('cd.cache') || 'null'); if (c) { events = c.events || []; calendars = c.calendars || []; } } catch { /* ignore */ }
+function savedOfflineCards() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('cd.offline') || '{}');
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw new Error('Invalid saved data');
+    return saved;
+  } catch (err) {
+    setStatus('Could not read offline cards: ' + err.message);
+    return {};
+  }
 }
+function updateOfflineButton() {
+  const saved = savedOfflineCards();
+  $('offlineView').hidden = !!token || !settings.offlineCache || !Object.keys(saved).length;
+}
+$('offlineView').onclick = () => {
+  const saved = savedOfflineCards();
+  const accounts = Object.keys(saved);
+  const selected = accounts.length === 1 ? accounts[0] : prompt('Enter the account shown below to open its saved cards:\n' + accounts.join('\n'));
+  if (!selected || !saved[selected]) return;
+  if (!confirm(`Open offline cards saved for ${selected}? Anyone using this browser can view saved data.`)) return;
+  activeAccount = selected;
+  events = saved[selected].events || [];
+  calendars = saved[selected].calendars || [];
+  render();
+  setStatus(`Offline cards for ${selected}, saved ${new Date(saved[selected].at).toLocaleString()}. Sign in to refresh.`);
+};
 function parseStyle(s) { try { return s ? JSON.parse(s) : {}; } catch { return {}; } }
 
 // Recurring series show only their nearest instance to now.
@@ -290,7 +387,7 @@ function withMilestones(list) {
       const base = it.style.name || it.ev.summary || '';
       out.push({
         ...it, parent: it, milestoneAge: age, ev: { ...it.ev, id: `${it.ev.id}#m${age}`, start: { date }, end: { date }, eventType: 'default' },
-        style: { ...it.style, ...(it.style.milestoneFormats?.[age] || {}), dateParts: it.style.milestoneFormats?.[age] ? it.style.milestoneFormats[age].dateParts : it.style.dateParts, name: `${base} · age ${age}`, anniv: false, milestones: undefined },
+        style: { ...it.style, ...(it.style.milestoneFormats?.[age] || {}), ...(it.style.milestoneFormats?.[age]?.useDefault ? { format: undefined, dateParts: undefined } : { dateParts: it.style.milestoneFormats?.[age] ? it.style.milestoneFormats[age].dateParts : it.style.dateParts }), name: `${base} · age ${age}`, anniv: false, milestones: undefined },
         recurrence: [], originDate: null, master: null,
       });
     }
@@ -314,7 +411,13 @@ function visible() {
 }
 
 const sizeOf = (st) => (settings.size !== 'auto' && settings.size) || st.size || 'm';
-function markSizes() { for (const b of $('sizes').children) b.classList.toggle('on', b.dataset.s === (settings.size || 'auto')); }
+function markSizes() {
+  for (const b of $('sizes').children) {
+    const selected = b.dataset.s === (settings.size || 'auto');
+    b.classList.toggle('on', selected);
+    b.setAttribute('aria-pressed', String(selected));
+  }
+}
 $('sizes').onclick = (e) => {
   const b = e.target.closest('button');
   if (!b) return;
@@ -323,6 +426,20 @@ $('sizes').onclick = (e) => {
 markSizes();
 
 let toastTimer;
+const pendingMetadata = new Set();
+async function saveCardStyle(item, style) {
+  const key = item.calId + '|' + item.masterId;
+  if (pendingMetadata.has(key)) throw new Error('A change to this event is already saving. Please try again.');
+  pendingMetadata.add(key);
+  const priv = { ...(item.priv || {}), cdStyle: JSON.stringify(style) };
+  try {
+    await writeMeta(item, priv);
+    item.style = style;
+    item.priv = priv;
+    saveCache();
+    render();
+  } finally { pendingMetadata.delete(key); }
+}
 function toast(text, undo) {
   const t = $('toast');
   t.innerHTML = `<span>${esc(text)}</span>${undo ? '<button type="button">Undo</button>' : ''}`;
@@ -334,13 +451,10 @@ async function setHidden(item, hidden) {
   item = real(item);
   const prev = !!item.style.hidden;
   const apply = async (h) => {
-    item.style = { ...item.style, hidden: h };
-    item.priv = { ...(item.priv || {}), cdStyle: JSON.stringify(item.style), cdTracked: (item.priv || {}).cdTracked || '0' };
-    render();
-    try { await writeMeta(item, item.priv); saveCache(); } catch (err) { setStatus(err.message); }
+    try { await saveCardStyle(item, { ...item.style, hidden: h }); return true; }
+    catch (err) { setStatus('Could not save visibility: ' + err.message); return false; }
   };
-  await apply(hidden);
-  if (hidden) toast('Card hidden', () => apply(prev));
+  if (await apply(hidden) && hidden) toast('Card hidden', () => apply(prev));
 }
 $('showHidden').checked = !!settings.showHidden;
 $('showHidden').onchange = (e) => { settings.showHidden = e.target.checked; saveSettings(); render(); };
@@ -348,50 +462,58 @@ $('showHidden').onchange = (e) => { settings.showHidden = e.target.checked; save
 async function setPinned(view, pinned) {
   const age = view.milestoneAge;
   const item = real(view);
+  let style;
   if (age) {
     const milestonePinned = { ...(item.style.milestonePinned || {}) };
     if (pinned) milestonePinned[age] = true;
     else delete milestonePinned[age];
-    item.style = { ...item.style, milestonePinned };
-  } else item.style = { ...item.style, pinned: pinned || undefined };
-  item.priv = { ...(item.priv || {}), cdStyle: JSON.stringify(item.style), cdTracked: (item.priv || {}).cdTracked || '0' };
-  render();
-  try { await writeMeta(item, item.priv); saveCache(); }
-  catch (err) { setStatus(err.message); }
+    style = { ...item.style, milestonePinned };
+  } else style = { ...item.style, pinned: pinned || undefined };
+  try { await saveCardStyle(item, style); }
+  catch (err) { setStatus('Could not save pin: ' + err.message); }
 }
 async function cycleSize(item) {
   item = real(item);
   const next = { s: 'm', m: 'l', l: 's' }[item.style.size || 'm'];
-  item.style = { ...item.style, size: next };
-  const priv = { ...(item.priv || {}), cdStyle: JSON.stringify(item.style), cdTracked: (item.priv || {}).cdTracked || '0' };
-  item.priv = priv;
-  render();
-  try { await writeMeta(item, priv); } catch (err) { setStatus(err.message); }
+  try { await saveCardStyle(item, { ...item.style, size: next }); }
+  catch (err) { setStatus('Could not save size: ' + err.message); }
 }
 
+const cardKey = (item) => JSON.stringify([item.calId, item.masterId, item.milestoneAge ?? null, item.ev.id]);
+let renderedKeys = [];
 function render() {
   const grid = $('grid');
+  const focused = document.activeElement?.closest('.card');
+  const focusedKey = focused && renderedKeys[+focused.dataset.i];
+  const focusedAction = focused && [...document.activeElement.classList].find((c) => ['card-main', 'hide', 'pin', 'edit', 'grab'].includes(c));
+  const focusedIndex = focused ? +focused.dataset.i : -1;
   const list = visible();
-  if (!list.length && token) setStatus('No events found. Check Settings (calendars / label).');
-  else if (!token) setStatus(settings.clientId ? 'Sign in to see your countdowns.' : 'Open Settings and enter your Google OAuth client ID.');
+  if (!list.length && !$('status').textContent) {
+    setStatus(token ? 'No events found. Check Settings (calendars / label).' : settings.clientId ? 'Sign in to see your countdowns.' : 'Open Settings and enter your Google OAuth client ID.');
+  }
   grid.innerHTML = list.map((item, idx) => {
     const st = item.style;
+    const title = st.name || item.ev.summary || 'event';
+    const pinned = item.milestoneAge ? st.milestonePinned?.[item.milestoneAge] : st.pinned;
     // Anniversaries show their original date, not the nearest repeat.
     const when = isAllDay(item.ev) ? (isAnniv(item) ? originLabel(item) : item.ev.start.date) : new Date(item.ev.start.dateTime).toLocaleString();
-    return `<article class="card ${sizeOf(st)}${st.hidden ? ' is-hidden' : ''}" data-i="${idx}" tabindex="0" role="button" aria-label="${esc(st.name || item.ev.summary || 'event')}" style="--accent:${esc(st.color || '#4f46e5')}">
-      <button class="hide" data-i="${idx}" title="${st.hidden ? 'Unhide' : 'Hide'} (h)" aria-label="${st.hidden ? 'Unhide' : 'Hide'}">${st.hidden ? '👁' : '🙈'}</button>
-      <button class="pin${(item.milestoneAge ? st.milestonePinned?.[item.milestoneAge] : st.pinned) ? ' on' : ''}" data-i="${idx}" title="${(item.milestoneAge ? st.milestonePinned?.[item.milestoneAge] : st.pinned) ? 'Unpin from top' : 'Pin to top'} (p)" aria-label="${(item.milestoneAge ? st.milestonePinned?.[item.milestoneAge] : st.pinned) ? 'Unpin from top' : 'Pin to top'}">📌</button>
-      <button class="edit" data-i="${idx}" title="Customize" aria-label="Customize">✎</button>
-      ${settings.size === 'auto' ? `<button class="grab" data-i="${idx}" title="Resize card (S → M → L)" aria-label="Resize card">⤡</button>` : ''}
-      <div class="name">${esc(st.emoji ? st.emoji + ' ' : '')}${esc(st.name || item.ev.summary || '(no title)')}</div>
-      <div class="when">${esc(when)} · ${esc(item.calName)}</div>
-      <div class="scene"></div><div class="big"></div><div class="dir"></div><div class="next"></div>
+    return `<article class="card ${sizeOf(st)}${st.hidden ? ' is-hidden' : ''}" data-i="${idx}" style="--accent:${esc(st.color || '#4f46e5')}">
+      <div class="scene"></div>
+      <button class="card-main" aria-label="Open details for ${esc(title)}" aria-describedby="count-${idx} direction-${idx} next-${idx}">
+        <span class="name">${esc(st.emoji ? st.emoji + ' ' : '')}${esc(st.name || item.ev.summary || '(no title)')}</span>
+        <span class="when">${esc(when)} · ${esc(item.calName)}</span>
+        <span class="big" id="count-${idx}"></span><span class="dir" id="direction-${idx}"></span><span class="next" id="next-${idx}"></span>
+      </button>
+      <button class="hide" data-i="${idx}" title="${st.hidden ? 'Unhide' : 'Hide'} (h)" aria-label="${st.hidden ? 'Unhide' : 'Hide'} ${esc(title)}">${st.hidden ? '👁' : '🙈'}</button>
+      <button class="pin${pinned ? ' on' : ''}" data-i="${idx}" title="${pinned ? 'Unpin from top' : 'Pin to top'} (p)" aria-label="${pinned ? 'Unpin' : 'Pin'} ${esc(title)}">📌</button>
+      <button class="edit" data-i="${idx}" title="Customize" aria-label="Customize ${esc(title)}">✎</button>
+      ${settings.size === 'auto' ? `<button class="grab" data-i="${idx}" title="Resize card (S → M → L)" aria-label="Resize ${esc(title)}">⤡</button>` : ''}
     </article>`;
   }).join('');
   grid.onclick = (e) => {
     const card = e.target.closest('.card');
     if (!card) return;
-    const item = visible()[+card.dataset.i];
+    const item = list[+card.dataset.i];
     if (e.target.closest('.edit')) openEditor(item);
     else if (e.target.closest('.pin')) setPinned(item, !(item.milestoneAge ? item.style.milestonePinned?.[item.milestoneAge] : item.style.pinned));
     else if (e.target.closest('.hide')) setHidden(item, !item.style.hidden);
@@ -400,14 +522,13 @@ function render() {
   };
   grid.onkeydown = (e) => {
     const card = e.target.closest('.card');
-    if (!card || e.target !== card) return;
-    const item = visible()[+card.dataset.i];
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(item); }
-    else if (e.key === 'e') openEditor(item);
+    if (!card || !e.target.classList.contains('card-main')) return;
+    const item = list[+card.dataset.i];
+    if (e.key === 'e') openEditor(item);
     else if (e.key === 'p') setPinned(item, !(item.milestoneAge ? item.style.milestonePinned?.[item.milestoneAge] : item.style.pinned));
     else if (e.key === 'h') setHidden(item, !item.style.hidden);
-    else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); (card.nextElementSibling || card).focus(); }
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); (card.previousElementSibling || card).focus(); }
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); (card.nextElementSibling || card).querySelector('.card-main').focus(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); (card.previousElementSibling || card).querySelector('.card-main').focus(); }
   };
   grid.querySelectorAll('.card').forEach((el) => {
     const item = list[+el.dataset.i];
@@ -422,22 +543,26 @@ function render() {
     el.style.setProperty('--ew', (lk.edgeStyle === 'double' ? 3 : 1) + 'px');
     el.style.borderRadius = lk.radius + 'px';
   });
-  renderedCount = list.length;
+  renderedKeys = list.map(cardKey);
   tick();
+  if (focused && list.length) {
+    const index = renderedKeys.indexOf(focusedKey);
+    const target = grid.children[index < 0 ? Math.min(focusedIndex, list.length - 1) : index];
+    (target?.querySelector(`.${focusedAction}`) || target?.querySelector('.card-main'))?.focus();
+  }
 }
 
-let renderedCount = 0;
 function tick() {
   const now = Date.now();
   const list = visible();
-  if (list.length !== renderedCount) { render(); return; }
+  if (list.length !== renderedKeys.length || list.some((item, index) => cardKey(item) !== renderedKeys[index])) { render(); return; }
   document.querySelectorAll('.card').forEach((el) => {
     const item = list[+el.dataset.i]; if (!item) return;
     const f = format(item, now);
     el.classList.toggle('past', f.past); el.classList.toggle('future', !f.past);
     el.querySelector('.big').textContent = f.text;
     el.querySelector('.next').textContent = f.sub || '';
-    el.querySelector('.dir').style.visibility = f.today ? 'hidden' : 'visible';
+    el.querySelector('.dir').textContent = f.today ? '' : f.past ? 'since' : 'until';
   });
 }
 setInterval(tick, 1000);
@@ -446,31 +571,53 @@ setInterval(tick, 1000);
 let editing = null; // null while adding a new event
 let editingView = null;
 let draftParts = null;
+let defaultDraftParts = null;
 const pendingAdds = [];
 const writable = () => calendars.filter((c) => writableCal(c) && settings.calendars[c.id] !== 'hide');
 
 const defaultParts = () => ({ cornerstone: 'days', units: ['days', 'hours', 'minutes'] });
+function drawUnits(container, draft) {
+  const first = DATE_UNITS.indexOf(draft.cornerstone);
+  container.innerHTML = DATE_UNITS.slice(first + 1).map((u) =>
+    `<label class="unit-option"><input type="checkbox" value="${u}" ${draft.units.includes(u) ? 'checked' : ''}> ${u}</label>`).join('');
+}
 function updatePartsEditor() {
   const separate = !editingView?.parent || $('edMilestoneFormat').checked;
   $('edFormat').disabled = !separate;
   $('edParts').hidden = !separate || $('edFormat').value !== 'parts';
-  if ($('edParts').hidden) return;
-  const first = DATE_UNITS.indexOf(draftParts.cornerstone);
   $('edCornerstone').value = draftParts.cornerstone;
-  $('edUnitButtons').innerHTML = DATE_UNITS.map((u, i) =>
-    `<button type="button" data-unit="${u}" aria-pressed="${i === first || (i > first && draftParts.units.includes(u))}" title="${i < first ? 'Hold to make largest' : i === first ? 'Largest unit' : 'Toggle remainder; hold to make largest'}">${u}</button>`).join('');
-  if (!$('edDate').value) { $('edPartsPreview').textContent = 'Choose a date to preview.'; return; }
+  drawUnits($('edUnitButtons'), draftParts);
+  if (!$('edDate').value || !$('edDate').validity.valid || !$('edTime').validity.valid) { $('edPartsPreview').textContent = 'Choose a valid date and time to preview.'; return; }
   let previewItem = editingView || { ev: { start: { date: $('edDate').value }, summary: '' }, style: {}, recurrence: [] };
-  if (!previewItem.parent) {
+  if (previewItem.parent) {
+    const origin = parseDate($('edDate').value);
+    const year = origin.y + previewItem.milestoneAge;
+    const day = origin.m === 2 && origin.d === 29 && new Date(year, 1, 29).getMonth() !== 1 ? 28 : origin.d;
+    previewItem = { ...previewItem, ev: { ...previewItem.ev, start: { date: `${year}-${pad(origin.m)}-${pad(day)}` } } };
+  } else {
     const date = $('edDate').value, time = $('edTime').value;
-    const start = time ? { dateTime: new Date(`${date}T${time}`).toISOString() } : { date };
+    const datetime = time && new Date(`${date}T${time}`);
+    if (datetime && !Number.isFinite(datetime.getTime())) { $('edPartsPreview').textContent = 'Choose a valid date and time to preview.'; return; }
+    const start = time ? { dateTime: datetime.toISOString() } : { date };
     previewItem = { ...previewItem, ev: { ...previewItem.ev, start }, originDate: time ? null : date };
   }
-  const preview = { ...previewItem, style: { ...previewItem.style, dateParts: draftParts } };
-  $('edPartsPreview').textContent = 'Preview: ' + format(preview, Date.now()).text;
+  const style = { ...(!separate ? editing.style : previewItem.style) };
+  style.anniv = previewItem.parent ? false : $('edAnniv').checked;
+  if (!previewItem.parent) {
+    if ($('edWindow').value === '') delete style.window;
+    else style.window = Math.max(0, +$('edWindow').value);
+  }
+  const choice = !separate ? null : $('edFormat').value;
+  if (choice === 'inherit') { delete style.format; delete style.dateParts; }
+  else if (choice === 'parts') { style.format = 'parts'; style.dateParts = draftParts; }
+  else if (choice) { style.format = choice; delete style.dateParts; }
+  const preview = { ...previewItem, style };
+  const result = format(preview, Date.now());
+  $('edPartsPreview').textContent = 'Preview: ' + [result.text, result.today ? '' : result.past ? 'since' : 'until', result.sub].filter(Boolean).join(' · ');
 }
 
 $('edCornerstone').innerHTML = DATE_UNITS.map((u) => `<option value="${u}">${u}</option>`).join('');
+$('defaultCornerstone').innerHTML = $('edCornerstone').innerHTML;
 $('edCornerstone').onchange = (e) => {
   draftParts.cornerstone = e.target.value;
   updatePartsEditor();
@@ -479,42 +626,29 @@ $('edFormat').onchange = () => { if (!draftParts) draftParts = defaultParts(); u
 $('edMilestoneFormat').onchange = updatePartsEditor;
 $('edDate').addEventListener('change', updatePartsEditor);
 $('edTime').addEventListener('change', updatePartsEditor);
-let holdTimer, holdUnit = '', held = false;
-$('edUnitButtons').onpointerdown = (e) => {
-  const button = e.target.closest('button');
-  if (!button || e.button !== 0) return;
-  held = false;
-  holdUnit = button.dataset.unit;
-  holdTimer = setTimeout(() => {
-    held = true;
-    draftParts.cornerstone = holdUnit;
-    // Keep the button in the DOM until pointerup so the following click is suppressed.
-    $('edCornerstone').value = holdUnit;
-  }, 600);
-};
-$('edUnitButtons').addEventListener('pointerup', () => clearTimeout(holdTimer));
-for (const name of ['pointercancel', 'pointerleave']) {
-  $('edUnitButtons').addEventListener(name, () => {
-    clearTimeout(holdTimer);
-    if (held) { held = false; updatePartsEditor(); }
-  });
-}
-$('edUnitButtons').onclick = (e) => {
-  const button = e.target.closest('button');
-  if (!button) return;
-  const unit = button.dataset.unit;
-  if (held) {
-    held = false;
-    updatePartsEditor();
-    $('edUnitButtons').querySelector(`[data-unit="${unit}"]`).focus();
-    return;
-  }
-  if (DATE_UNITS.indexOf(unit) <= DATE_UNITS.indexOf(draftParts.cornerstone)) return;
-  draftParts.units = draftParts.units.includes(unit) ? draftParts.units.filter((u) => u !== unit) : [...draftParts.units, unit];
+$('edDate').addEventListener('input', updatePartsEditor);
+$('edTime').addEventListener('input', updatePartsEditor);
+$('edAnniv').addEventListener('change', updatePartsEditor);
+$('edWindow').addEventListener('input', updatePartsEditor);
+$('edUnitButtons').onchange = (e) => {
+  const unit = e.target.value;
+  draftParts.units = e.target.checked ? [...new Set([...draftParts.units, unit])] : draftParts.units.filter((u) => u !== unit);
   updatePartsEditor();
-  $('edUnitButtons').querySelector(`[data-unit="${unit}"]`).focus();
+  $('edUnitButtons').querySelector(`input[value="${unit}"]`)?.focus();
 };
-$('edUnitButtons').oncontextmenu = (e) => e.preventDefault();
+function updateDefaultParts() {
+  $('defaultParts').hidden = $('defaultFormat').value !== 'parts';
+  $('defaultCornerstone').value = defaultDraftParts.cornerstone;
+  drawUnits($('defaultUnitButtons'), defaultDraftParts);
+}
+$('defaultFormat').onchange = updateDefaultParts;
+$('defaultCornerstone').onchange = (e) => { defaultDraftParts.cornerstone = e.target.value; updateDefaultParts(); };
+$('defaultUnitButtons').onchange = (e) => {
+  const unit = e.target.value;
+  defaultDraftParts.units = e.target.checked ? [...new Set([...defaultDraftParts.units, unit])] : defaultDraftParts.units.filter((u) => u !== unit);
+  updateDefaultParts();
+  $('defaultUnitButtons').querySelector(`input[value="${unit}"]`)?.focus();
+};
 
 function openEditor(item) {
   editingView = item || null;
@@ -529,7 +663,7 @@ function openEditor(item) {
   $('edDesc').value = adding ? '' : (src.description || item.ev.description || '');
   if (adding) { $('edDate').value = ymd(new Date()); $('edTime').value = ''; }
   else if (isAllDay(item.ev)) { $('edDate').value = item.originDate || item.ev.start.date; $('edTime').value = ''; }
-  else { const d = new Date(item.ev.start.dateTime); $('edDate').value = ymd(d); $('edTime').value = `${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+  else { const d = new Date(src.start.dateTime); $('edDate').value = ymd(d); $('edTime').value = `${pad(d.getHours())}:${pad(d.getMinutes())}`; }
   $('edYearlyRow').hidden = !adding;
   const cals = writable();
   $('edCal').innerHTML = cals.map((c) => `<option value="${esc(c.id)}">${esc(c.summary)}</option>`).join('');
@@ -549,7 +683,7 @@ function openEditor(item) {
   const formatStyle = override || st;
   $('edMilestoneFormatRow').hidden = !editingView?.parent;
   $('edMilestoneFormat').checked = !!override;
-  $('edFormat').value = formatStyle.dateParts ? 'parts' : (formatStyle.format || 'auto');
+  $('edFormat').value = formatStyle.useDefault ? 'inherit' : formatStyle.dateParts ? 'parts' : (formatStyle.format ?? 'inherit');
   draftParts = formatStyle.dateParts ? { cornerstone: formatStyle.dateParts.cornerstone, units: [...formatStyle.dateParts.units] } : defaultParts();
   $('edSize').value = st.size || 'm';
   $('edHidden').checked = !!st.hidden;
@@ -589,9 +723,13 @@ function whenBody(date, time, durationMs, clear = false) {
 // Writable calendars keep metadata on the event; read-only ones (Birthdays) keep it in this browser.
 async function writeMeta(item, priv) {
   if (item.ro) {
+    if (!activeAccount || !token || token.expires < Date.now()) throw new Error('Sign in before saving local card settings.');
     const key = item.calId + '|' + item.masterId;
-    settings.local[key] = { ...(settings.local[key] || {}), ...priv };
-    saveSettings();
+    const previous = settings.localAccounts;
+    const accounts = previous || {};
+    const local = accounts[activeAccount] || {};
+    settings.localAccounts = { ...accounts, [activeAccount]: { ...local, [key]: { ...(local[key] || {}), ...priv } } };
+    try { saveSettings(); } catch (err) { settings.localAccounts = previous; throw err; }
     return;
   }
   await api(`/calendars/${encodeURIComponent(item.calId)}/events/${encodeURIComponent(item.masterId)}`, {
@@ -603,7 +741,7 @@ const showCalendar = (calId) => {
 };
 
 async function saveEvent(style, tracked) {
-  const priv = { cdStyle: JSON.stringify(style), cdTracked: tracked ? '1' : '0' };
+  const priv = { ...(editing?.priv || {}), cdStyle: JSON.stringify(style), cdTracked: tracked ? '1' : '0' };
   if (editing && editing.ro) { await writeMeta(editing, priv); return; }
   const summary = $('edSummary').value.trim();
   const desc = $('edDesc').value;
@@ -622,25 +760,36 @@ async function saveEvent(style, tracked) {
     return;
   }
   const ev = editing.ev;
-  const id = editing.masterId; // style/title/date live on the series
+  let id = editing.masterId; // style/title/date live on the series
   let calId = editing.calId;
   const newCal = $('edCal').value;
+  let moved = false;
   if (newCal && newCal !== calId) {
-    await api(`/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(id)}/move?destination=${encodeURIComponent(newCal)}`, { method: 'POST' });
+    const movedEvent = await api(`/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(id)}/move?destination=${encodeURIComponent(newCal)}`, { method: 'POST' });
     calId = newCal;
+    moved = true;
+    editing.calId = calId;
+    id = movedEvent?.id || id;
+    editing.masterId = id;
+    editing.calName = calendars.find((c) => c.id === calId)?.summary || calId;
     showCalendar(calId);
   }
   const body = { extendedProperties: { private: priv } };
   if (summary !== (ev.summary || '')) body.summary = summary;
   if (desc !== ((editing.master || ev).description || '')) body.description = desc;
   const curDate = editing.originDate || (isAllDay(ev) ? ev.start.date : '');
-  const d0 = isAllDay(ev) ? null : new Date(ev.start.dateTime);
+  const d0 = isAllDay(ev) ? null : new Date((editing.master || ev).start.dateTime);
   const curTime = d0 ? `${pad(d0.getHours())}:${pad(d0.getMinutes())}` : '';
   if (isAllDay(ev) ? (date !== curDate || time) : (date !== ymd(d0) || time !== curTime)) {
-    const dur = isAllDay(ev) ? 0 : new Date(ev.end.dateTime) - d0;
+    const dur = isAllDay(ev) ? 0 : new Date((editing.master || ev).end.dateTime) - d0;
     Object.assign(body, whenBody(date, time, dur, true));
   }
-  await api(`/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
+  try {
+    await api(`/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
+  } catch (err) {
+    if (moved) throw new Error(`The event was moved to ${editing.calName}, but its other changes were not saved: ${err.message}`);
+    throw err;
+  }
 }
 
 $('edSave').onclick = async (e) => {
@@ -655,18 +804,26 @@ $('edSave').onclick = async (e) => {
     : { format: $('edFormat').value };
   if (editingView?.parent) {
     const milestoneFormats = { ...(style.milestoneFormats || {}) };
-    if ($('edMilestoneFormat').checked) milestoneFormats[editingView.milestoneAge] = selectedFormat;
+    if ($('edMilestoneFormat').checked) milestoneFormats[editingView.milestoneAge] = selectedFormat.format === 'inherit' ? { useDefault: true } : selectedFormat;
     else delete milestoneFormats[editingView.milestoneAge];
     style.milestoneFormats = milestoneFormats;
   } else {
-    style.format = selectedFormat.format;
-    if (selectedFormat.dateParts) style.dateParts = selectedFormat.dateParts;
-    else delete style.dateParts;
+    if (selectedFormat.format === 'inherit') { delete style.format; delete style.dateParts; }
+    else {
+      style.format = selectedFormat.format;
+      if (selectedFormat.dateParts) style.dateParts = selectedFormat.dateParts;
+      else delete style.dateParts;
+    }
   }
   // Only pin a color once chosen; otherwise the generated accent applies.
   if ((editing && editing.style.color) || $('edColor').value !== '#4f46e5') style.color = $('edColor').value;
   // Only pin the choice when it differs from the automatic default.
-  const auto = editing ? autoAnniv(editing) : false;
+  const draftEvent = {
+    ...(editing?.ev || {}),
+    summary: $('edSummary').value.trim(),
+    start: $('edTime').value ? { dateTime: `${$('edDate').value}T${$('edTime').value}` } : { date: $('edDate').value },
+  };
+  const auto = autoAnniv({ ev: draftEvent, style: {}, originDate: draftEvent.start.date, recurrence: editing?.recurrence || ($('edYearly').checked ? ['RRULE:FREQ=YEARLY'] : []) });
   delete style.look; delete style.window; delete style.sceneSeed; delete style.anniv; delete style.milestones;
   if ($('edLook').value !== 'auto') style.look = $('edLook').value;
   if ($('edMilestones').value.trim()) style.milestones = $('edMilestones').value.trim();
@@ -679,7 +836,14 @@ $('edSave').onclick = async (e) => {
   } catch (err) { $('edError').textContent = err.message; }
 };
 $('edReset').onclick = async () => {
-  try { await writeMeta(editing, { cdStyle: '{}' }); $('editor').close(); load(); }
+  const style = { ...editing.style };
+  if (editingView?.parent) {
+    style.milestoneFormats = { ...(style.milestoneFormats || {}) };
+    delete style.milestoneFormats[editingView.milestoneAge];
+  } else {
+    for (const key of ['name', 'emoji', 'color', 'size', 'hidden', 'format', 'dateParts', 'look', 'scene', 'sceneSeed', 'anniv', 'window']) delete style[key];
+  }
+  try { await writeMeta(editing, { cdStyle: JSON.stringify(style) }); $('editor').close(); load(); }
   catch (err) { $('edError').textContent = err.message; }
 };
 $('edDelete').onclick = async () => {
@@ -691,7 +855,7 @@ $('edDelete').onclick = async () => {
     await api(`/calendars/${encodeURIComponent(it.calId)}/events/${encodeURIComponent(it.masterId)}`, { method: 'DELETE' });
     for (let i = pendingAdds.length - 1; i >= 0; i--) if (pendingAdds[i].masterId === it.masterId) pendingAdds.splice(i, 1);
     events = events.filter((i) => !(i.calId === it.calId && i.masterId === it.masterId));
-    $('editor').close(); render();
+    saveCache(); $('editor').close(); render();
   } catch (err) { $('edError').textContent = err.message; }
 };
 document.querySelector('#editorForm [value=cancel]').onclick = () => $('editor').close();
@@ -751,20 +915,27 @@ const holidayPresent = (h, titles) => titles.some((t) => h.keys.some((k) => t ==
 
 async function holidayTitles(calId) {
   const titles = events.map((i) => norm(i.ev.summary || ''));
-  try {
-    const qs = new URLSearchParams({ maxResults: '2500', singleEvents: 'false', timeMin: new Date(Date.now() - 400 * 864e5).toISOString() });
-    const data = await api(`/calendars/${encodeURIComponent(calId)}/events?${qs}`);
-    for (const ev of data.items || []) titles.push(norm(ev.summary || ''));
-  } catch { /* fall back to what is on the page */ }
+  const found = await listAll(calId, { maxResults: '2500', singleEvents: 'false', timeMin: new Date(Date.now() - 400 * 864e5).toISOString() });
+  for (const ev of found) titles.push(norm(ev.summary || ''));
   return titles;
 }
 
+let holidayCheck = 0;
 async function refreshHolidayList() {
-  const titles = await holidayTitles($('holCal').value);
-  $('holList').innerHTML = HOLIDAYS.map((h, i) => {
-    const have = holidayPresent(h, titles);
-    return `<label class="row ${have ? 'have' : ''}"><input type="checkbox" data-i="${i}" ${have ? 'disabled' : ''}> ${esc(h.e)} ${esc(h.n)}${have ? ' ✓' : ''}</label>`;
-  }).join('');
+  const check = ++holidayCheck;
+  $('holAdd').disabled = true;
+  $('holList').textContent = 'Checking calendar…';
+  try {
+    const titles = await holidayTitles($('holCal').value);
+    if (check !== holidayCheck) return;
+    $('holList').innerHTML = HOLIDAYS.map((h, i) => {
+      const have = holidayPresent(h, titles);
+      return `<label class="row ${have ? 'have' : ''}"><input type="checkbox" data-i="${i}" ${have ? 'disabled' : ''}> ${esc(h.e)} ${esc(h.n)}${have ? ' ✓' : ''}</label>`;
+    }).join('');
+    $('holAdd').disabled = false;
+  } catch (err) {
+    if (check === holidayCheck) $('holList').textContent = 'Could not check for existing holidays: ' + err.message;
+  }
 }
 
 $('holBtn').onclick = async () => {
@@ -804,9 +975,11 @@ $('holAdd').onclick = async (e) => {
         jobs.push(make(h, first, rule));
       }
     }
-    await Promise.all(jobs);
+    const results = await Promise.allSettled(jobs);
+    const failures = results.filter((result) => result.status === 'rejected');
     if (!settings.calendars[calId] || settings.calendars[calId] === 'off') { settings.calendars[calId] = 'tag'; saveSettings(); }
-    $('holidays').close(); load();
+    $('holidays').close(); await load();
+    if (failures.length) setStatus(`${results.length - failures.length} holiday events added; ${failures.length} failed. Check the calendar before retrying. ${failures[0].reason.message}`);
   } catch (err) { setStatus(err.message); $('holidays').close(); }
 };
 
@@ -818,17 +991,22 @@ function openSettings() {
   $('maxPast').value = settings.maxPast;
   $('maxFuture').value = settings.maxFuture;
   $('contacts').checked = !!settings.contacts;
+  $('offlineCache').checked = !!settings.offlineCache;
   $('scenes').checked = settings.scenes !== false;
   $('order').value = settings.order || 'soonest';
   $('sinceWindow').value = settings.sinceWindow ?? 14;
+  const defaultFormat = settings.defaultFormat || { format: 'auto' };
+  $('defaultFormat').value = defaultFormat.dateParts ? 'parts' : (defaultFormat.format || 'auto');
+  defaultDraftParts = defaultFormat.dateParts ? { cornerstone: defaultFormat.dateParts.cornerstone, units: [...defaultFormat.dateParts.units] } : defaultParts();
+  updateDefaultParts();
   const list = $('calList');
   if (calendars.length) {
     list.innerHTML = calendars.map((c) => `<div class="cal"><span>${esc(c.summary)}</span>
-      <select data-id="${esc(c.id)}">${['off', 'tag', 'all', 'hide'].map((m) =>
+      <select data-id="${esc(c.id)}" aria-label="Display mode for ${esc(c.summary)}">${['off', 'tag', 'all', 'hide'].map((m) =>
         `<option value="${m}" ${settings.calendars[c.id] === m ? 'selected' : ''}>${{ off: 'Off', tag: 'Label only', all: 'Show all', hide: 'Hide (also from editor)' }[m]}</option>`).join('')}
       </select></div>`).join('');
-  }
-  $('settings').showModal();
+  } else list.innerHTML = '<em>Sign in to load calendars.</em>';
+  if (!$('settings').open) $('settings').showModal();
 }
 document.querySelector('#settingsForm [value=cancel]').onclick = () => $('settings').close();
 $('saveSettings').onclick = (e) => {
@@ -840,17 +1018,26 @@ $('saveSettings').onclick = (e) => {
   settings.maxPast = $('maxPast').value;
   settings.maxFuture = +$('maxFuture').value || 730;
   settings.scenes = $('scenes').checked;
+  settings.offlineCache = $('offlineCache').checked;
+  if (!settings.offlineCache) { localStorage.removeItem('cd.offline'); localStorage.removeItem('cd.cache'); }
+  updateOfflineButton();
   const contactsChanged = $('contacts').checked !== !!settings.contacts;
   settings.contacts = $('contacts').checked;
   settings.order = $('order').value;
+  settings.defaultFormat = $('defaultFormat').value === 'parts'
+    ? { format: 'parts', dateParts: { cornerstone: defaultDraftParts.cornerstone, units: [...defaultDraftParts.units] } }
+    : { format: $('defaultFormat').value };
   settings.sinceWindow = $('sinceWindow').value === '' ? 14 : Math.max(0, +$('sinceWindow').value);
   document.querySelectorAll('#calList select').forEach((s) => { settings.calendars[s.dataset.id] = s.value; });
   saveSettings();
   $('settings').close();
   if (contactsChanged && settings.contacts && token) {
     // New scope: ask for consent again.
-    tokenClient = null; token = null; sessionStorage.removeItem('cd.token'); localStorage.removeItem('cd.signedIn');
-    initAuth(); tokenClient.requestAccessToken({ prompt: 'consent' });
+    ++loadGeneration;
+    tokenClient = null; expireSession(); localStorage.removeItem('cd.signedIn');
+    initAuth();
+    if (tokenClient) tokenClient.requestAccessToken({ prompt: 'consent' });
+    else setStatus('Google sign-in is unavailable. Check your connection and sign in again.');
     return;
   }
   if (idChanged) { tokenClient = null; initAuth(); }
@@ -859,7 +1046,8 @@ $('saveSettings').onclick = (e) => {
 
 // ---------- export / import ----------
 $('exportBtn').onclick = () => {
-  const data = { app: 'countdown-calendar', version: 1, settings };
+  const { local, localAccounts, offlineCache, ...preferences } = settings;
+  const data = { app: 'countdown-calendar', version: 1, settings: preferences };
   if ($('exportCards').checked) {
     data.cards = events.filter((i) => i.priv && (i.priv.cdStyle || i.priv.cdTracked)).map((i) => ({
       calId: i.calId, calName: i.calName, id: i.masterId, title: (i.master || i.ev).summary || '',
@@ -872,14 +1060,58 @@ $('exportBtn').onclick = () => {
   a.click(); URL.revokeObjectURL(a.href);
 };
 $('importBtn').onclick = () => $('importFile').click();
+const isRecord = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
+function validateBackup(data) {
+  if (!isRecord(data) || data.app !== 'countdown-calendar' || !isRecord(data.settings)) throw new Error('Not a Countdown Calendar export.');
+  const s = data.settings;
+  if ((s.clientId !== undefined && typeof s.clientId !== 'string') ||
+      (s.tag !== undefined && typeof s.tag !== 'string') ||
+      (s.calendars !== undefined && (!isRecord(s.calendars) || Object.values(s.calendars).some((mode) => !['off', 'tag', 'all', 'hide'].includes(mode))))) {
+    throw new Error('Invalid settings in backup.');
+  }
+  if (s.defaultFormat !== undefined) {
+    const f = s.defaultFormat;
+    if (!isRecord(f) || !['auto', 'days', 'dhm', 'dhms', 'parts'].includes(f.format) ||
+        (f.format === 'parts' && (!isRecord(f.dateParts) || !DATE_UNITS.includes(f.dateParts.cornerstone) ||
+          !Array.isArray(f.dateParts.units) || f.dateParts.units.some((unit) => !DATE_UNITS.includes(unit))))) {
+      throw new Error('Invalid default format in backup.');
+    }
+  }
+  if (data.cards !== undefined && (!Array.isArray(data.cards) || data.cards.some((c) =>
+    !isRecord(c) || typeof c.calId !== 'string' || typeof c.id !== 'string' ||
+    typeof c.cdStyle !== 'string' || !['0', '1'].includes(c.cdTracked)))) {
+    throw new Error('Invalid card data in backup.');
+  }
+  if (data.cards) {
+    for (const card of data.cards) {
+      let style;
+      try { style = JSON.parse(card.cdStyle); } catch { throw new Error('Invalid card style in backup.'); }
+      if (!isRecord(style)) throw new Error('Invalid card style in backup.');
+    }
+  }
+}
 $('importFile').onchange = async (e) => {
   const f = e.target.files[0]; e.target.value = '';
   if (!f) return;
   const msg = $('ioMsg');
   try {
     const data = JSON.parse(await f.text());
-    if (data.app !== 'countdown-calendar' || typeof data.settings !== 'object') throw new Error('Not a Countdown Calendar export.');
+    validateBackup(data);
+    const previousLocal = settings.local;
+    const previousAccounts = settings.localAccounts || {};
+    const offlineCache = settings.offlineCache;
+    const importedAccounts = data.settings.localAccounts || {};
+    const importedLocal = data.settings.local || {};
+    if (typeof importedAccounts !== 'object' || Array.isArray(importedAccounts) || typeof importedLocal !== 'object' || Array.isArray(importedLocal)) throw new Error('Invalid local card settings in backup.');
+    const mergedAccounts = { ...previousAccounts };
+    for (const [account, styles] of Object.entries(importedAccounts)) {
+      if (!styles || typeof styles !== 'object' || Array.isArray(styles)) throw new Error('Invalid account card settings in backup.');
+      mergedAccounts[account] = { ...styles, ...previousAccounts[account] };
+    }
     settings = { ...defaults, ...data.settings };
+    settings.local = { ...importedLocal, ...previousLocal };
+    settings.localAccounts = mergedAccounts;
+    settings.offlineCache = offlineCache;
     saveSettings();
     let done = 0, skipped = 0;
     if (Array.isArray(data.cards) && data.cards.length) {
@@ -887,7 +1119,8 @@ $('importFile').onchange = async (e) => {
       for (const c of data.cards) {
         const it = events.find((i) => i.calId === c.calId && i.masterId === c.id);
         if (!it) { skipped++; continue; }
-        await writeMeta(it, { cdStyle: c.cdStyle, cdTracked: c.cdTracked }); done++;
+        try { await writeMeta(it, { cdStyle: c.cdStyle, cdTracked: c.cdTracked }); done++; }
+        catch (err) { throw new Error(`Settings imported; ${done} cards restored, ${skipped} not found. Restore stopped: ${err.message}`); }
       }
     }
     msg.textContent = `Imported settings${data.cards ? `; ${done} cards restored, ${skipped} not found` : ''}.`;
@@ -895,7 +1128,8 @@ $('importFile').onchange = async (e) => {
   } catch (err) { msg.textContent = err.message; }
 };
 
-loadCache();
+if (!settings.offlineCache) localStorage.removeItem('cd.cache');
+updateOfflineButton();
 render();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 if (window.google) initAuth();

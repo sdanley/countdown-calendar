@@ -1,10 +1,12 @@
 :root { --bg:#0f172a; --card:#1e293b; --text:#e2e8f0; --muted:#94a3b8; }
 * { box-sizing: border-box; }
+[hidden] { display:none !important; }
 body { margin:0; font-family: system-ui, sans-serif; background:var(--bg); color:var(--text); }
 header { display:flex; justify-content:space-between; align-items:center; padding:1rem 1.5rem; flex-wrap:wrap; gap:.5rem; }
 h1 { margin:0; font-size:1.4rem; }
 button { background:#334155; color:var(--text); border:0; padding:.5rem .9rem; border-radius:6px; cursor:pointer; }
 button:hover { background:#475569; }
+button:disabled { opacity:.5; cursor:not-allowed; }
 main { padding:0 1.5rem 2rem; }
 .status { color:var(--muted); }
 .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(240px,1fr)); gap:1rem; align-items:start; }
@@ -17,7 +19,8 @@ main { padding:0 1.5rem 2rem; }
 .dir { color:var(--muted); font-size:.85rem; }
 .card .edit { position:absolute; top:.5rem; right:.5rem; padding:.2rem .5rem; background:rgba(15,23,42,.55); opacity:.7; }
 .card .edit:hover { opacity:1; }
-.card.past .dir::before { content:"since"; } .card.future .dir::before { content:"until"; }
+.card .card-main, .card .card-main:hover { display:block; width:100%; min-height:0; padding:0; background:transparent; color:inherit; text-align:left; font:inherit; }
+.card-main > span { display:block; }
 dialog { background:var(--card); color:var(--text); border:1px solid #475569; border-radius:10px; width:min(480px,92vw); }
 dialog::backdrop { background:rgba(0,0,0,.6); }
 label { display:block; margin:.7rem 0; }
@@ -56,7 +59,7 @@ dialog menu a { margin-right:auto; align-self:center; }
 .card .grab { position:absolute; bottom:.4rem; right:.4rem; padding:0 .35rem; font-size:.9rem; background:transparent; opacity:0; z-index:10; }
 .card:hover .grab, .card:focus-within .grab { opacity:.7; } .card .grab:hover { opacity:1; }
 @media (hover:none) { .card .grab { opacity:.5; } }
-.card:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible { outline:2px solid #93c5fd; outline-offset:2px; }
+.card:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline:2px solid #93c5fd; outline-offset:2px; }
 #search { width:11rem; padding:.35rem .6rem; background:#0f172a; color:var(--text); border:1px solid #475569; border-radius:6px; }
 .row2 { display:flex; gap:.5rem; margin:.4rem 0; }
 @media (max-width:640px) {
@@ -64,7 +67,7 @@ dialog menu a { margin-right:auto; align-self:center; }
   .actions { width:100%; display:flex; flex-wrap:wrap; gap:.4rem; } #search { flex:1 1 100%; width:auto; order:-1; }
   main { padding:.6rem; } .grid { grid-template-columns:1fr; } .card.l { grid-column:auto; }
   dialog { width:calc(100vw - 1rem); max-width:none; max-height:92vh; padding:1rem; }
-  .card .edit, .card .grab { padding:.45rem .7rem; }
+  .card .edit, .card .pin, .card .hide, .card .grab { min-width:2.75rem; min-height:2.75rem; }
   button, select, input { min-height:2.3rem; }
 }
 .card > .grab { position:absolute; }
@@ -88,4 +91,25 @@ dialog menu a { margin-right:auto; align-self:center; }
 .card .pin:hover { opacity:1; }
 @media (hover:none) {
   .card .edit, .card .pin { opacity:.6; }
+}
+.actions { display:flex; flex-wrap:wrap; gap:.45rem; align-items:center; }
+.view-menu { position:relative; }
+.view-menu > summary { cursor:pointer; padding:.5rem .9rem; border-radius:6px; background:#334155; list-style:none; }
+.view-options { position:absolute; right:0; z-index:20; min-width:15rem; display:grid; gap:.5rem; padding:.8rem; background:#1e293b; border:1px solid #475569; border-radius:8px; box-shadow:0 6px 24px #0008; }
+.view-options .showh { margin:.2rem 0; }
+#editor, #settings { width:min(620px, 94vw); max-height:90vh; overflow:auto; }
+#editor fieldset, #settings fieldset, #editor details, #settings details { margin:.8rem 0; padding:.7rem 1rem; border:1px solid #475569; border-radius:8px; }
+#editor summary, #settings summary { cursor:pointer; font-weight:600; }
+#editor menu { position:sticky; bottom:0; background:var(--card); padding:.75rem 0 0; flex-wrap:wrap; }
+.format-preview { padding:.65rem; background:#0f172a; border-radius:6px; color:#c7d2fe; }
+.format-preview { white-space:pre-line; }
+.unit-option { display:inline-flex; align-items:center; gap:.3rem; padding:.25rem .4rem; margin:.1rem; }
+.unit-option input { width:auto; }
+@media (max-width:640px) {
+  #editor, #settings { width:calc(100vw - 1rem); max-height:92dvh; }
+  .view-options { right:0; max-width:calc(100vw - 2rem); }
+  .card .edit { right:.3rem; }
+  .card .hide { right:3.2rem; }
+  .card .pin { right:6.1rem; }
+  .card .card-main, .card .card-main:hover { padding-top:2.5rem; }
 }
