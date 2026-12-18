@@ -87,10 +87,27 @@ def main():
                     return request.fulfill(status=500, body='save failed')
                 event.update(json.loads(request.request.post_data))
                 return request.fulfill(json=event)
+            if state['mode'].startswith('missing-master') and url.path.endswith('/events/birthday'):
+                state['calls'].append(('series', url.path))
+                if state['mode'] == 'missing-master-404':
+                    return request.fulfill(status=404, body='series not found')
+                if state['mode'] == 'missing-master-500':
+                    return request.fulfill(status=500, body='series request failed')
+                if state['mode'] == 'missing-master-401':
+                    return request.fulfill(status=401, body='expired')
+                return request.fulfill(json=event)
             cal_id = urllib.parse.unquote(url.path.split('/calendars/')[1].split('/events')[0])
             state['calls'].append(('events', cal_id, query))
             if state['fail_master'] and query.get('singleEvents') == ['false']:
                 return request.fulfill(status=500, body='master list failed')
+            if state['mode'].startswith('missing-master'):
+                ordinary = {'id': 'ordinary', 'summary': 'Ordinary event',
+                            'start': {'date': '2030-01-01'}, 'end': {'date': '2030-01-02'}}
+                instance = {**event, 'id': 'birthday_instance', 'recurringEventId': 'birthday',
+                            'start': {'date': '2027-04-10'}, 'end': {'date': '2027-04-11'}}
+                instance.pop('recurrence')
+                second = {**instance, 'id': 'birthday_instance_2', 'start': {'date': '2028-04-10'}}
+                return request.fulfill(json={'items': [ordinary, instance, second] if query.get('singleEvents') == ['true'] else [ordinary]})
             if cal_id == 'shared':
                 shared = {'id': 'shared1', 'summary': 'Shared event', 'start': {'date': '2035-01-01'}, 'end': {'date': '2035-01-02'}}
                 return request.fulfill(json={'items': [shared]})
@@ -130,7 +147,44 @@ def main():
             }
             window.google={accounts:{oauth2:{initTokenClient:()=>({}),revoke(){}}}};
         """)
+        state['mode'] = 'missing-master'
         page.goto(f'http://127.0.0.1:{server.server_port}/')
+        page.locator('.card', has_text='age 65').wait_for()
+        assert page.locator('.card', has_text='Ordinary event').count() == 1
+        assert len([c for c in state['calls'] if c[0] == 'series']) == 1
+        assert page.locator('.card', has_text='Birthday').filter(has_not_text='age').count() == 1
+
+        page.evaluate("""() => {
+          const settings = JSON.parse(localStorage.getItem('cd.settings'));
+          settings.offlineCache = true;
+          localStorage.setItem('cd.settings', JSON.stringify(settings));
+          localStorage.setItem('cd.offline', JSON.stringify({c1:{events:[],calendars:[],at:1}}));
+        }""")
+        for mode, error in [('missing-master-404', '404'), ('missing-master-500', '500')]:
+            state['mode'] = mode
+            state['calls'].clear()
+            page.reload()
+            page.locator('.card', has_text='Ordinary event').wait_for()
+            page.wait_for_function("document.querySelector('#status').textContent.includes('recurring series was not shown')")
+            assert error in page.inner_text('#status')
+            assert page.locator('.card', has_text='Birthday').count() == 0
+            assert len([c for c in state['calls'] if c[0] == 'series']) == 1
+            assert json.loads(page.evaluate("localStorage.getItem('cd.offline')"))['c1']['at'] == 1
+        state['mode'] = 'missing-master-401'
+        page.reload()
+        page.wait_for_function("document.querySelector('#status').textContent.includes('sign in again')")
+        assert page.is_visible('#signin') and page.locator('.card').count() == 0
+        assert json.loads(page.evaluate("localStorage.getItem('cd.offline')"))['c1']['at'] == 1
+        page.evaluate("""() => {
+          const settings = JSON.parse(localStorage.getItem('cd.settings'));
+          settings.offlineCache = false;
+          localStorage.setItem('cd.settings', JSON.stringify(settings));
+          localStorage.removeItem('cd.offline');
+          sessionStorage.setItem('cd.token', JSON.stringify({value:'t',expires:Date.now()+3600000}));
+        }""")
+        state['mode'] = ''
+        state['calls'].clear()
+        page.reload()
         page.locator('.card', has_text='age 65').wait_for()
         assert ('calendarList', ['next']) in state['calls']
         parent = page.locator('.card', has_text='Birthday').filter(has_not_text='age').first
@@ -398,7 +452,7 @@ def main():
         worker_page.evaluate('navigator.serviceWorker.ready')
         worker_page.wait_for_function('navigator.serviceWorker.controller !== null')
         keys = worker_page.evaluate('caches.keys()')
-        assert 'another-app' in keys and 'cd-shell-v2' not in keys and 'cd-shell-v3' in keys
+        assert 'another-app' in keys and 'cd-shell-v2' not in keys and 'cd-shell-v4' in keys
         worker_context.set_offline(True)
         worker_page.reload()
         assert worker_page.locator('#settingsBtn').count() == 1

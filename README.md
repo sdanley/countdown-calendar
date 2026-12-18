@@ -32,6 +32,7 @@ The client ID is not a secret and is stored only in your browser's localStorage.
 
 - **Hide:** the 🙈 button on a card (or `h` with the card focused) hides it, with an Undo toast. **Show hidden** under **View & more** reveals hidden cards (dimmed) so you can 👁 unhide them.
 - **Offline:** the app shell is cached. To save event and contact details for offline viewing, opt in under Settings; anyone using the browser can read this data. Choose **Open saved offline cards** and confirm the account when signed out. Disabling the option clears the saved offline cards on this device. Sign in to refresh or edit. Existing unscoped card settings can be imported for the signed-in account after confirmation.
+- **Unavailable series:** if Google cannot provide a recurring event's series, other cards still load and a warning identifies the calendar. The incomplete result does not replace saved offline cards; refresh to retry.
 
 ## Code layout / tests
 

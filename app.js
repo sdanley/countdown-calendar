@@ -189,6 +189,7 @@ async function load() {
     const futureDays = settings.maxFuture || 730;
     const re = tagRegex();
     const out = [];
+    const seriesErrors = [];
     await Promise.all(calendars.map(async (cal) => {
       const mode = settings.calendars[cal.id] || 'off';
       const timeMin = new Date(now - (holidayCal(cal) ? Math.min(pastDays, 30) : pastDays) * 864e5).toISOString();
@@ -200,14 +201,28 @@ async function load() {
         listAll(cal.id, { singleEvents: 'false', maxResults: '2500' }),
       ]);
       if (generation !== loadGeneration) return;
-      const masters = new Map(base.filter((e) => e.recurrence).map((e) => [e.id, e]));
+      const masters = new Map(base.filter((e) => e.id && e.start && e.recurrence && e.status !== 'cancelled').map((e) => [e.id, e]));
       const windowStart = new Date(timeMin).getTime();
       const old = settings.maxPast === '' && !holidayCal(cal) ? base.filter((e) => !e.recurrence && !e.recurringEventId && e.start && startMs(e) < windowStart) : [];
       const have = new Set(inst.map((e) => e.id));
       for (const ev of [...inst, ...old.filter((e) => !have.has(e.id))]) {
         if (ev.status === 'cancelled') continue;
-        const master = ev.recurringEventId ? masters.get(ev.recurringEventId) : null;
-        if (ev.recurringEventId && !master) throw new Error(`Could not load a recurring event's series from ${cal.summary}.`);
+        let master = ev.recurringEventId ? masters.get(ev.recurringEventId) : null;
+        if (ev.recurringEventId && !masters.has(ev.recurringEventId)) {
+          try {
+            master = await api(`/calendars/${encodeURIComponent(cal.id)}/events/${encodeURIComponent(ev.recurringEventId)}`);
+            if (!master || master.id !== ev.recurringEventId || !master.start || master.status === 'cancelled') {
+              throw new Error('The series is unavailable.');
+            }
+          } catch (err) {
+            if (!token) throw err;
+            seriesErrors.push(`${cal.summary}: ${err.message}`);
+            master = null;
+          }
+          if (generation !== loadGeneration) return;
+          masters.set(ev.recurringEventId, master);
+        }
+        if (ev.recurringEventId && !master) continue;
         const m = master || ev;
         const own = (m.extendedProperties && m.extendedProperties.private) || {};
         const ro = !writableCal(cal) || m.eventType === 'birthday';
@@ -236,9 +251,12 @@ async function load() {
     pendingAdds.push(...stillPending.splice(0));
     events = collapseRecurring(out);
     setStatus('');
-    const cacheError = saveCache();
+    const cacheError = seriesErrors.length ? '' : saveCache();
     render();
-    if (contactError || cacheError) setStatus([contactError, cacheError].filter(Boolean).join(' '));
+    const seriesWarning = seriesErrors.length
+      ? `${seriesErrors.length} recurring ${seriesErrors.length === 1 ? 'series was' : 'series were'} not shown. ${seriesErrors[0]} Refresh to retry.${settings.offlineCache ? ' Saved offline cards were not updated.' : ''}`
+      : '';
+    if (seriesWarning || contactError || cacheError) setStatus([seriesWarning, contactError, cacheError].filter(Boolean).join(' '));
   } catch (e) {
     if (generation === loadGeneration) setStatus(events.length ? `Refresh failed — showing previously loaded data. (${e.message})` : e.message);
   }
