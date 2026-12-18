@@ -38,7 +38,7 @@
 <dialog id="settings">
   <form method="dialog" id="settingsForm">
     <h2>Settings</h2>
-    <details>
+    <details id="googleSettings">
       <summary>Google connection</summary>
     <label>Google OAuth client ID
       <input id="clientId" placeholder="xxxx.apps.googleusercontent.com">
@@ -46,20 +46,20 @@
     <label class="row"><input id="contacts" type="checkbox"> Include birthdays from Google Contacts</label>
     <small>Requires the People API and permission to read contacts. Birthdays are read-only.</small>
     </details>
+    <details>
+      <summary>Calendars</summary>
     <label>Label that marks an event for display
       <input id="tag" placeholder="countdown">
     </label>
     <small>An event is labeled if <code>#label</code> appears in its title or description, or if you tick "Tracked" on its card editor. Google Calendar has no native labels, so this is a text keyword.</small>
-    <fieldset>
-      <legend>Calendars</legend>
       <div id="calList"><em>Sign in to load calendars.</em></div>
       <small><b>Show all</b>: every event in that calendar. <b>Label only</b>: only labeled events. <b>Off</b>: not shown. <b>Hide</b>: not shown and not offered when adding or editing.</small>
-    </fieldset>
-    <fieldset>
-      <legend>Order &amp; anniversaries</legend>
+    </details>
+    <details>
+      <summary>Countdown format</summary>
       <label>Default countdown format
         <select id="defaultFormat">
-          <option value="auto">Auto</option>
+          <option value="auto">Auto (days for all-day, d/h/m for timed)</option>
           <option value="days">Days only</option>
           <option value="dhm">Days / hours / minutes</option>
           <option value="dhms">Days / hours / minutes / seconds</option>
@@ -67,10 +67,15 @@
         </select>
       </label>
       <fieldset id="defaultParts" hidden>
-        <legend>Default date parts</legend>
+        <legend>Custom date parts</legend>
         <label>Largest unit <select id="defaultCornerstone"></select></label>
         <div id="defaultUnitButtons" class="unit-buttons"></div>
+        <small>Skipped units roll into the next selected unit.</small>
       </fieldset>
+      <p id="defaultPartsPreview" class="format-preview" aria-live="polite"></p>
+    </details>
+    <details>
+      <summary>Order &amp; anniversaries</summary>
       <label>Order
         <select id="order">
           <option value="soonest">Soonest first, then past (most recent first)</option>
@@ -80,22 +85,31 @@
       <label>Lead with "since last" for this many days after each anniversary
         <input id="sinceWindow" type="number" min="0" value="14">
       </label>
-    </fieldset>
+    </details>
+    <details>
+      <summary>Card appearance</summary>
+      <label class="row"><input id="scenes" type="checkbox"> Generated card looks (backgrounds, patterns, borders)</label>
+    </details>
+    <details>
+      <summary>Offline storage</summary>
+      <label class="row"><input id="offlineCache" type="checkbox"> Save cards for offline viewing on this device</label>
+      <small>Saved event and contact details can be read by anyone using this browser. Turning this off clears all saved offline accounts on this device. Sign in again to make online changes.</small>
+    </details>
+    <details>
+      <summary>Date range</summary>
+      <label>Hide events older than (days, blank = never)
+        <input id="maxPast" type="number" min="0">
+      </label>
+      <label>Show events up to (days ahead)
+        <input id="maxFuture" type="number" min="1" value="730">
+      </label>
+    </details>
     <details>
       <summary>Backup</summary>
       <label class="row"><input id="exportCards" type="checkbox"> Include card data (per-event look and display choices)</label>
       <div class="row2"><button type="button" id="exportBtn">Export</button><button type="button" id="importBtn">Import</button><input id="importFile" type="file" accept="application/json" hidden></div>
       <small id="ioMsg" role="status"></small>
     </details>
-    <label class="row"><input id="scenes" type="checkbox"> Generated card looks (backgrounds, patterns, borders)</label>
-    <label class="row"><input id="offlineCache" type="checkbox"> Save cards for offline viewing on this device</label>
-    <small>Saved event and contact details can be read by anyone using this browser. Turning this off clears all saved offline accounts on this device. Sign in again to make online changes.</small>
-    <label>Hide events older than (days, blank = never)
-      <input id="maxPast" type="number" min="0">
-    </label>
-    <label>Show events up to (days ahead)
-      <input id="maxFuture" type="number" min="1" value="730">
-    </label>
     <menu>
       <button value="cancel">Cancel</button>
       <button value="save" id="saveSettings">Save</button>

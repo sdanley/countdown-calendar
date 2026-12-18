@@ -28,8 +28,8 @@ label.row { display:flex; gap:.5rem; align-items:center; }
 input:not([type=checkbox]), select, textarea { width:100%; padding:.4rem; margin-top:.2rem; background:#0f172a; color:var(--text); border:1px solid #475569; border-radius:4px; }
 input[type=color] { height:2.2rem; padding:0; }
 fieldset { border:1px solid #475569; border-radius:6px; }
-fieldset .cal { display:flex; justify-content:space-between; align-items:center; gap:.5rem; margin:.3rem 0; }
-fieldset .cal select { width:auto; }
+#calList .cal { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:.5rem; margin:.3rem 0; }
+#calList select { width:auto; max-width:100%; }
 menu { display:flex; justify-content:flex-end; gap:.5rem; padding:0; }
 small { color:var(--muted); display:block; }
 code { background:#0f172a; padding:0 .25rem; border-radius:3px; }

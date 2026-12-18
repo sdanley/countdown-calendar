@@ -53,6 +53,9 @@ def main():
             query = urllib.parse.parse_qs(url.query)
             if state['unauthorized']:
                 return request.fulfill(status=401, body='expired')
+            if url.path.endswith('/calendarList/primary'):
+                state['calls'].append(('verify-account', request.request.headers['authorization']))
+                return request.fulfill(json={'id': state.get('renewal_account', state['account'])})
             if '/people/me/connections' in url.path:
                 state['calls'].append(('contacts', query.get('pageToken')))
                 if 'pageToken' not in query:
@@ -83,6 +86,8 @@ def main():
                 return request.fulfill(json={'id': 'moved-id'})
             if request.request.method == 'PATCH':
                 state['calls'].append(('patch', url.path, json.loads(request.request.post_data)))
+                if state.pop('expire_patch_once', False):
+                    return request.fulfill(status=401, body='expired')
                 if state['fail_patch']:
                     return request.fulfill(status=500, body='save failed')
                 event.update(json.loads(request.request.post_data))
@@ -145,7 +150,15 @@ def main():
               sessionStorage.setItem('cd.token', JSON.stringify({value:'t',expires:Date.now()+3600000}));
               sessionStorage.setItem('test.started', '1');
             }
-            window.google={accounts:{oauth2:{initTokenClient:()=>({}),revoke(){}}}};
+            window.authRequests = [];
+            window.google={accounts:{oauth2:{initTokenClient:config=>({
+              requestAccessToken(options) {
+                window.authRequests.push({hint:config.hint,prompt:options.prompt});
+                setTimeout(() => window.blockPopup
+                  ? config.error_callback({type:'popup_failed_to_open'})
+                  : config.callback({access_token:'renewed',expires_in:3600,scope:config.scope}), 0);
+              }
+            }),revoke(){}}}};
         """)
         state['mode'] = 'missing-master'
         page.goto(f'http://127.0.0.1:{server.server_port}/')
@@ -239,9 +252,18 @@ def main():
         state['fail_patch'] = False
 
         page.click('#settingsBtn')
+        assert page.locator('#settings details[open]').count() == 0
+        page.get_by_text('Calendars', exact=True).click()
         assert 'Other' in page.inner_text('#calList')
+        page.get_by_text('Countdown format', exact=True).click()
         page.select_option('#defaultFormat', 'parts')
         page.select_option('#defaultCornerstone', 'months')
+        assert 'All-day example:' in page.inner_text('#defaultPartsPreview')
+        assert 'Timed example:' in page.inner_text('#defaultPartsPreview')
+        assert 'months' in page.inner_text('#defaultPartsPreview')
+        page.locator('#defaultUnitButtons input[value=seconds]').check()
+        assert 'seconds' in page.inner_text('#defaultPartsPreview')
+        page.get_by_text('Offline storage', exact=True).click()
         page.check('#offlineCache')
         page.click('#saveSettings')
         page.wait_for_timeout(400)
@@ -440,6 +462,39 @@ def main():
         patch = next(c[2] for c in state['calls'] if c[0] == 'patch')
         assert patch['start']['dateTime'] == '2028-01-15T11:00:00.000Z'
         assert patch['end']['dateTime'] == '2028-01-15T12:00:00.000Z'
+
+        # Save itself renews an expired token, without forced consent or a second click.
+        page.clock.fast_forward(3601000)
+        page.locator('.card', has_text='Timed series').locator('.edit').click()
+        page.fill('#edSummary', 'Draft after expiry')
+        state['calls'].clear()
+        page.evaluate('window.blockPopup = true')
+        page.click('#edSave')
+        page.wait_for_function("document.querySelector('#edError').textContent.includes('popup')")
+        assert page.input_value('#edSummary') == 'Draft after expiry'
+        assert not any(c[0] == 'patch' for c in state['calls'])
+        page.evaluate('window.blockPopup = false')
+        state['renewal_account'] = 'c2'
+        page.click('#edSave')
+        page.wait_for_function("document.querySelector('#edError').textContent.includes('account that opened')")
+        assert not any(c[0] == 'patch' for c in state['calls'])
+        state.pop('renewal_account')
+        state['calls'].clear()
+        page.click('#edSave')
+        page.locator('#editor').wait_for(state='hidden')
+        assert page.evaluate('window.authRequests.at(-1)') == {'hint': 'c1', 'prompt': ''}
+        operations = [c[0] for c in state['calls'] if c[0] in ('verify-account', 'patch')]
+        assert operations == ['verify-account', 'patch']
+        assert next(c[2]['summary'] for c in state['calls'] if c[0] == 'patch') == 'Draft after expiry'
+
+        # A server-side 401 retries only the rejected request, not the entire save.
+        page.locator('.card', has_text='Timed series').locator('.edit').click()
+        page.fill('#edSummary', 'Draft after 401')
+        state['calls'].clear()
+        state['expire_patch_once'] = True
+        page.click('#edSave')
+        page.locator('#editor').wait_for(state='hidden')
+        assert [c[0] for c in state['calls'] if c[0] in ('verify-account', 'patch')] == ['patch', 'verify-account', 'patch']
         assert not errors, errors
 
         # Activating a new app-shell version preserves caches owned by other apps.
@@ -452,7 +507,7 @@ def main():
         worker_page.evaluate('navigator.serviceWorker.ready')
         worker_page.wait_for_function('navigator.serviceWorker.controller !== null')
         keys = worker_page.evaluate('caches.keys()')
-        assert 'another-app' in keys and 'cd-shell-v2' not in keys and 'cd-shell-v4' in keys
+        assert 'another-app' in keys and 'cd-shell-v2' not in keys and 'cd-shell-v5' in keys
         worker_context.set_offline(True)
         worker_page.reload()
         assert worker_page.locator('#settingsBtn').count() == 1

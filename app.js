@@ -33,21 +33,28 @@ const saveSettings = () => localStorage.setItem('cd.settings', JSON.stringify(se
 
 // ---------- auth ----------
 window.gisReady = initAuth;
+const requestedScopes = () => BASE_SCOPES + (settings.contacts ? ' ' + CONTACTS_SCOPE : '');
+function accessToken(resp, scopes) {
+  if (resp.error) throw new Error(resp.error);
+  if (resp.scope && scopes.split(' ').some((scope) => !resp.scope.split(' ').includes(scope))) {
+    throw new Error('Google did not grant all requested permissions.');
+  }
+  return { value: resp.access_token, expires: Date.now() + (resp.expires_in - 60) * 1000 };
+}
+function rememberToken(next) {
+  token = next;
+  sessionStorage.setItem('cd.token', JSON.stringify(token));
+  localStorage.setItem('cd.signedIn', '1');
+}
 function initAuth() {
   if (!window.google || !settings.clientId) return;
+  const scope = requestedScopes();
   tokenClient = google.accounts.oauth2.initTokenClient({
     client_id: settings.clientId,
-    scope: BASE_SCOPES + (settings.contacts ? ' ' + CONTACTS_SCOPE : ''),
+    scope,
     callback: (resp) => {
-      if (resp.error) { setStatus('Sign-in failed: ' + resp.error); return; }
-      const required = (BASE_SCOPES + (settings.contacts ? ' ' + CONTACTS_SCOPE : '')).split(' ');
-      if (resp.scope && required.some((scope) => !resp.scope.split(' ').includes(scope))) {
-        setStatus('Google did not grant all requested permissions. Sign in again and approve the requested access.');
-        return;
-      }
-      token = { value: resp.access_token, expires: Date.now() + (resp.expires_in - 60) * 1000 };
-      sessionStorage.setItem('cd.token', JSON.stringify(token));
-      localStorage.setItem('cd.signedIn', '1');
+      try { rememberToken(accessToken(resp, scope)); }
+      catch (err) { setStatus('Sign-in failed: ' + err.message); return; }
       onSignedIn();
     },
     error_callback: (error) => setStatus('Google sign-in failed: ' + (error.message || error.type || 'Please try again.')),
@@ -61,9 +68,13 @@ function onSignedIn() {
   ++loadGeneration;
   activeAccount = null; calendars = []; events = []; pendingAdds.length = 0; stillPending.length = 0;
   setStatus('Loading…'); render();
+  showSignedInControls();
+  load();
+}
+
+function showSignedInControls() {
   updateOfflineButton();
   $('signin').hidden = true; $('signout').hidden = false; $('refresh').hidden = false; $('addBtn').hidden = false; $('holBtn').hidden = false;
-  load();
 }
 
 $('signin').onclick = () => {
@@ -89,16 +100,51 @@ function expireSession() {
   $('signin').hidden = false; $('signout').hidden = true; $('refresh').hidden = true; $('addBtn').hidden = true; $('holBtn').hidden = true;
   updateOfflineButton();
 }
-async function api(path, opts = {}, base = API) {
-  if (!token || token.expires < Date.now()) { expireSession(); throw new Error('Session expired — sign in again.'); }
+class AuthorizationExpired extends Error {}
+async function request(path, opts, base, credentials) {
   const r = await fetch(base + path, {
     ...opts,
-    headers: { Authorization: 'Bearer ' + token.value, 'Content-Type': 'application/json' },
+    headers: { Authorization: 'Bearer ' + credentials.value, 'Content-Type': 'application/json' },
   });
-  if (r.status === 401) { expireSession(); throw new Error('Google authorization expired — sign in again.'); }
+  if (r.status === 401) throw new AuthorizationExpired('Google authorization expired — sign in again.');
   if (!r.ok) throw new Error(`Google API ${r.status} on ${opts.method || 'GET'} ${path.split('?')[0].replace(/\/calendars\/[^/]+/, '/calendars/…')}: ${(await r.text()).replace(/\s+/g, ' ').slice(0, 200)}`);
   const text = await r.text(); // DELETE returns an empty body
   return text ? JSON.parse(text) : null;
+}
+async function api(path, opts = {}, base = API) {
+  if (!token || token.expires <= Date.now()) { expireSession(); throw new AuthorizationExpired('Session expired — sign in again.'); }
+  const credentials = token;
+  try { return await request(path, opts, base, credentials); }
+  catch (err) {
+    if (err instanceof AuthorizationExpired && token === credentials) expireSession();
+    throw err;
+  }
+}
+
+async function reconnectForSave(account) {
+  if (!account || !window.google || !settings.clientId) throw new Error('Google sign-in is unavailable. Your changes are still in the editor.');
+  const scope = requestedScopes();
+  const clientId = settings.clientId;
+  const previous = token;
+  $('edError').textContent = 'Reconnecting to Google…';
+  try {
+    const next = await new Promise((resolve, reject) => {
+      google.accounts.oauth2.initTokenClient({
+        client_id: clientId, scope, hint: account,
+        callback: resolve,
+        error_callback: (error) => reject(new Error(error.type === 'popup_failed_to_open'
+          ? 'Allow Google’s sign-in popup, then choose Save again.' : 'Google sign-in was interrupted. Choose Save to retry.')),
+      }).requestAccessToken({ prompt: '' });
+    }).then((resp) => accessToken(resp, scope));
+    const primary = await request('/users/me/calendarList/primary', {}, API, next);
+    if (primary?.id !== account || activeAccount !== account || token !== previous || settings.clientId !== clientId) {
+      throw new Error('Reconnect with the Google account that opened this editor.');
+    }
+    rememberToken(next);
+    showSignedInControls();
+  } catch (err) {
+    throw new Error(`${err.message} Your changes are still in the editor.`);
+  }
 }
 
 // ---------- data ----------
@@ -588,6 +634,8 @@ setInterval(tick, 1000);
 // ---------- event editor ----------
 let editing = null; // null while adding a new event
 let editingView = null;
+let editingAccount = null;
+let editorSaving = false;
 let draftParts = null;
 let defaultDraftParts = null;
 const pendingAdds = [];
@@ -599,6 +647,23 @@ function drawUnits(container, draft) {
   container.innerHTML = DATE_UNITS.slice(first + 1).map((u) =>
     `<label class="unit-option"><input type="checkbox" value="${u}" ${draft.units.includes(u) ? 'checked' : ''}> ${u}</label>`).join('');
 }
+function formatChoice(select, draft) {
+  return select.value === 'parts'
+    ? { format: 'parts', dateParts: { cornerstone: draft.cornerstone, units: [...draft.units] } }
+    : { format: select.value };
+}
+function bindFormatControls(prefix, getDraft, update) {
+  const largest = $(prefix + 'Cornerstone'), units = $(prefix + 'UnitButtons');
+  largest.innerHTML = DATE_UNITS.map((unit) => `<option value="${unit}">${unit}</option>`).join('');
+  largest.onchange = () => { getDraft().cornerstone = largest.value; update(); };
+  units.onchange = ({ target }) => {
+    const draft = getDraft(), unit = target.value;
+    draft.units = target.checked ? [...new Set([...draft.units, unit])] : draft.units.filter((u) => u !== unit);
+    update();
+    units.querySelector(`input[value="${unit}"]`)?.focus();
+  };
+}
+const previewText = (result) => [result.text, result.today ? '' : result.past ? 'since' : 'until', result.sub].filter(Boolean).join(' · ');
 function updatePartsEditor() {
   const separate = !editingView?.parent || $('edMilestoneFormat').checked;
   $('edFormat').disabled = !separate;
@@ -631,15 +696,10 @@ function updatePartsEditor() {
   else if (choice) { style.format = choice; delete style.dateParts; }
   const preview = { ...previewItem, style };
   const result = format(preview, Date.now());
-  $('edPartsPreview').textContent = 'Preview: ' + [result.text, result.today ? '' : result.past ? 'since' : 'until', result.sub].filter(Boolean).join(' · ');
+  $('edPartsPreview').textContent = 'Preview: ' + previewText(result);
 }
 
-$('edCornerstone').innerHTML = DATE_UNITS.map((u) => `<option value="${u}">${u}</option>`).join('');
-$('defaultCornerstone').innerHTML = $('edCornerstone').innerHTML;
-$('edCornerstone').onchange = (e) => {
-  draftParts.cornerstone = e.target.value;
-  updatePartsEditor();
-};
+bindFormatControls('ed', () => draftParts, updatePartsEditor);
 $('edFormat').onchange = () => { if (!draftParts) draftParts = defaultParts(); updatePartsEditor(); };
 $('edMilestoneFormat').onchange = updatePartsEditor;
 $('edDate').addEventListener('change', updatePartsEditor);
@@ -648,27 +708,25 @@ $('edDate').addEventListener('input', updatePartsEditor);
 $('edTime').addEventListener('input', updatePartsEditor);
 $('edAnniv').addEventListener('change', updatePartsEditor);
 $('edWindow').addEventListener('input', updatePartsEditor);
-$('edUnitButtons').onchange = (e) => {
-  const unit = e.target.value;
-  draftParts.units = e.target.checked ? [...new Set([...draftParts.units, unit])] : draftParts.units.filter((u) => u !== unit);
-  updatePartsEditor();
-  $('edUnitButtons').querySelector(`input[value="${unit}"]`)?.focus();
-};
 function updateDefaultParts() {
   $('defaultParts').hidden = $('defaultFormat').value !== 'parts';
   $('defaultCornerstone').value = defaultDraftParts.cornerstone;
   drawUnits($('defaultUnitButtons'), defaultDraftParts);
+  const now = new Date();
+  const sample = new Date(now);
+  sample.setDate(sample.getDate() + 409);
+  const style = formatChoice($('defaultFormat'), defaultDraftParts);
+  const timed = new Date(sample);
+  timed.setHours(timed.getHours() + 3, timed.getMinutes() + 6, timed.getSeconds() + 7);
+  const previews = [{ date: ymd(sample) }, { dateTime: timed.toISOString() }].map((start) =>
+    previewText(formatItem({ ev: { start }, style }, +now)));
+  $('defaultPartsPreview').textContent = `All-day example: ${previews[0]}\nTimed example: ${previews[1]}`;
 }
 $('defaultFormat').onchange = updateDefaultParts;
-$('defaultCornerstone').onchange = (e) => { defaultDraftParts.cornerstone = e.target.value; updateDefaultParts(); };
-$('defaultUnitButtons').onchange = (e) => {
-  const unit = e.target.value;
-  defaultDraftParts.units = e.target.checked ? [...new Set([...defaultDraftParts.units, unit])] : defaultDraftParts.units.filter((u) => u !== unit);
-  updateDefaultParts();
-  $('defaultUnitButtons').querySelector(`input[value="${unit}"]`)?.focus();
-};
+bindFormatControls('default', () => defaultDraftParts, updateDefaultParts);
 
 function openEditor(item) {
+  editingAccount = activeAccount;
   editingView = item || null;
   item = item && real(item);
   editing = item || null;
@@ -759,8 +817,33 @@ const showCalendar = (calId) => {
 };
 
 async function saveEvent(style, tracked) {
+  const account = editingAccount;
+  let reconnected = false;
+  const reconnect = async () => {
+    reconnected = true;
+    await reconnectForSave(account);
+  };
+  const ensureAccount = () => {
+    if (!account || activeAccount !== account) throw new Error('Open the editor again from the original Google account before saving.');
+  };
+  const saveRequest = async (path, opts) => {
+    ensureAccount();
+    if (!reconnected && (!token || token.expires <= Date.now())) await reconnect();
+    try { return await api(path, opts); }
+    catch (err) {
+      if (!(err instanceof AuthorizationExpired)) throw err;
+      if (reconnected) throw new Error('Google authorization expired. Choose Save to reconnect and retry.');
+      await reconnect();
+      return api(path, opts);
+    }
+  };
   const priv = { ...(editing?.priv || {}), cdStyle: JSON.stringify(style), cdTracked: tracked ? '1' : '0' };
-  if (editing && editing.ro) { await writeMeta(editing, priv); return; }
+  if (editing && editing.ro) {
+    ensureAccount();
+    if (!token || token.expires <= Date.now()) await reconnect();
+    await writeMeta(editing, priv);
+    return;
+  }
   const summary = $('edSummary').value.trim();
   const desc = $('edDesc').value;
   const date = $('edDate').value, time = $('edTime').value;
@@ -770,7 +853,7 @@ async function saveEvent(style, tracked) {
     const body = { summary, ...whenBody(date, time), extendedProperties: { private: priv } };
     if (desc.trim()) body.description = desc;
     if ($('edYearly').checked) body.recurrence = ['RRULE:FREQ=YEARLY'];
-    const created = await api(`/calendars/${encodeURIComponent(calId)}/events`, { method: 'POST', body: JSON.stringify(body) });
+    const created = await saveRequest(`/calendars/${encodeURIComponent(calId)}/events`, { method: 'POST', body: JSON.stringify(body) });
     showCalendar(calId);
     // Keep it on screen even if the next list call lags behind the insert.
     const cal = calendars.find((c) => c.id === calId);
@@ -783,7 +866,7 @@ async function saveEvent(style, tracked) {
   const newCal = $('edCal').value;
   let moved = false;
   if (newCal && newCal !== calId) {
-    const movedEvent = await api(`/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(id)}/move?destination=${encodeURIComponent(newCal)}`, { method: 'POST' });
+    const movedEvent = await saveRequest(`/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(id)}/move?destination=${encodeURIComponent(newCal)}`, { method: 'POST' });
     calId = newCal;
     moved = true;
     editing.calId = calId;
@@ -803,7 +886,7 @@ async function saveEvent(style, tracked) {
     Object.assign(body, whenBody(date, time, dur, true));
   }
   try {
-    await api(`/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
+    await saveRequest(`/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
   } catch (err) {
     if (moved) throw new Error(`The event was moved to ${editing.calName}, but its other changes were not saved: ${err.message}`);
     throw err;
@@ -812,14 +895,13 @@ async function saveEvent(style, tracked) {
 
 $('edSave').onclick = async (e) => {
   e.preventDefault();
+  if (editorSaving) return;
   const style = {
     ...(editing?.style || {}),
     name: $('edName').value.trim(), emoji: $('edEmoji').value.trim(),
     size: $('edSize').value, hidden: $('edHidden').checked,
   };
-  const selectedFormat = $('edFormat').value === 'parts'
-    ? { format: 'parts', dateParts: { cornerstone: draftParts.cornerstone, units: [...draftParts.units] } }
-    : { format: $('edFormat').value };
+  const selectedFormat = formatChoice($('edFormat'), draftParts);
   if (editingView?.parent) {
     const milestoneFormats = { ...(style.milestoneFormats || {}) };
     if ($('edMilestoneFormat').checked) milestoneFormats[editingView.milestoneAge] = selectedFormat.format === 'inherit' ? { useDefault: true } : selectedFormat;
@@ -848,11 +930,24 @@ $('edSave').onclick = async (e) => {
   if ($('edWindow').value !== '') style.window = Math.max(0, +$('edWindow').value);
   if ($('edSceneSeed').value.trim()) style.sceneSeed = $('edSceneSeed').value.trim();
   if ($('edAnniv').checked !== auto) style.anniv = $('edAnniv').checked;
+  const controls = $('editor').querySelectorAll('menu button');
+  const fields = $('editorForm').querySelectorAll(':scope > fieldset, :scope > details');
+  editorSaving = true;
+  controls.forEach((button) => { button.disabled = true; });
+  fields.forEach((section) => { section.inert = true; });
+  $('edError').textContent = '';
   try {
     await saveEvent(style, $('edTracked').checked);
     $('editor').close(); load();
   } catch (err) { $('edError').textContent = err.message; }
+  finally {
+    editorSaving = false;
+    controls.forEach((button) => { button.disabled = false; });
+    fields.forEach((section) => { section.inert = false; });
+    if ($('editor').open) $('edSave').focus();
+  }
 };
+$('editor').addEventListener('cancel', (event) => { if (editorSaving) event.preventDefault(); });
 $('edReset').onclick = async () => {
   const style = { ...editing.style };
   if (editingView?.parent) {
@@ -1005,6 +1100,7 @@ $('holAdd').onclick = async (e) => {
 $('settingsBtn').onclick = openSettings;
 function openSettings() {
   $('clientId').value = settings.clientId;
+  if (!settings.clientId) $('googleSettings').open = true;
   $('tag').value = settings.tag;
   $('maxPast').value = settings.maxPast;
   $('maxFuture').value = settings.maxFuture;
@@ -1042,9 +1138,7 @@ $('saveSettings').onclick = (e) => {
   const contactsChanged = $('contacts').checked !== !!settings.contacts;
   settings.contacts = $('contacts').checked;
   settings.order = $('order').value;
-  settings.defaultFormat = $('defaultFormat').value === 'parts'
-    ? { format: 'parts', dateParts: { cornerstone: defaultDraftParts.cornerstone, units: [...defaultDraftParts.units] } }
-    : { format: $('defaultFormat').value };
+  settings.defaultFormat = formatChoice($('defaultFormat'), defaultDraftParts);
   settings.sinceWindow = $('sinceWindow').value === '' ? 14 : Math.max(0, +$('sinceWindow').value);
   document.querySelectorAll('#calList select').forEach((s) => { settings.calendars[s.dataset.id] = s.value; });
   saveSettings();
